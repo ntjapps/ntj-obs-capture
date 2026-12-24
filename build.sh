@@ -15,7 +15,7 @@ base_image=ubuntu:26.04
 linux_image=ntj-obs-linux:1
 windows_image=ntj-obs-windows:1
 wine_image=ntj-obs-wine:1
-caps=(--memory=1500m --memory-swap=1500m --cpus=2)
+caps=(--memory=1500m --memory-swap=1500m --cpus="${NTJ_CPUS:-2}")
 
 need_room() {
   local avail
@@ -49,7 +49,7 @@ if [ "$what" = all ] || [ "$what" = linux ]; then
   prepare "$linux_image" prepare-linux.sh
   need_room
   rm -rf "$root/dist/linux"
-  docker run --rm "${caps[@]}" \
+  docker run --rm "${caps[@]}" -e NTJ_SKIP_TAP="${NTJ_SKIP_TAP:-}" -e NTJ_CPUS="${NTJ_CPUS:-2}" -e NTJ_QUICK="${NTJ_QUICK:-}" \
     -v "$root:/src:ro" -v "$root/dist:/out" \
     "$linux_image" bash /src/docker/build-linux.sh
 fi

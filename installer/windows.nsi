@@ -31,9 +31,9 @@ VIAddVersionKey "LegalCopyright" "GPL-2.0-or-later"
 
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "${NAME} ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "This adds the source $\"NTJ Capture Phone$\" to OBS Studio. It shows the camera of a phone with the app NTJ Capture and follows the protocol chosen on the phone.$\r$\n$\r$\nFor NDI, OBS also needs the plugin DistroAV and the NDI runtime. WebRTC and SRT need nothing else.$\r$\n$\r$\nClose OBS Studio before you go on."
+!define MUI_WELCOMEPAGE_TEXT "This adds NTJ Capture to OBS Studio. It records the cameras, sources and scenes that you tick to files of their own, while OBS streams or records. It is made to cost as little processor as possible.$\r$\n$\r$\nClose OBS Studio before you go on."
 !define MUI_FINISHPAGE_TITLE "Installed"
-!define MUI_FINISHPAGE_TEXT "Start OBS Studio, add the source $\"NTJ Capture Phone$\" and type the address shown on the phone.$\r$\n$\r$\nWhen Windows asks, allow OBS Studio on private networks. SRT needs it."
+!define MUI_FINISHPAGE_TEXT "Start OBS Studio and open Tools, NTJ Capture settings. Tick what to record. The files are written when OBS records or streams, into the recording folder of OBS."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -78,13 +78,10 @@ FunctionEnd
 
 Section
   !insertmacro DeletePlugin "$INSTDIR\${MODULE}.dll"
-  ; The folder layout of OBS 32 and older, used by the first zip of this plugin.
-  !insertmacro DeletePlugin "$INSTDIR\bin\64bit\${MODULE}.dll"
-  RMDir "$INSTDIR\bin\64bit"
-  RMDir "$INSTDIR\bin"
-
   SetOutPath "$INSTDIR"
   File "${FILES}/${MODULE}.dll"
+  File "${FILES}/LICENSE"
+  File "${FILES}/THIRD_PARTY_NOTICES.md"
   SetOutPath "$INSTDIR\data\locale"
   File "${FILES}/data/locale/en-US.ini"
   SetOutPath "$INSTDIR"
@@ -112,6 +109,8 @@ FunctionEnd
 Section "Uninstall"
   !insertmacro DeletePlugin "$INSTDIR\${MODULE}.dll"
   Delete "$INSTDIR\data\locale\en-US.ini"
+  Delete "$INSTDIR\LICENSE"
+  Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"
   Delete "$INSTDIR\uninstall.exe"
   ; Only empty folders: RMDir without /r leaves anything that is not ours.
   RMDir "$INSTDIR\data\locale"

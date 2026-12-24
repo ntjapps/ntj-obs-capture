@@ -15,10 +15,10 @@ fail() { echo "FAIL: $1"; exit 1; }
 run() { timeout 60 wine "$@"; }
 installed_version() { (run reg query "$ours" /reg:64 /v DisplayVersion 2>/dev/null || true) | tr -d '\r' | awk '/DisplayVersion/ {print $3}'; }
 pretend_obs() { run reg add "$obs" /reg:32 /v DisplayVersion /d "$1" /f >/dev/null; }
-files() { (cd "$plugin" && find . -type f | sort | tr '\n' ' '); }
-all='./data/locale/en-US.ini ./ntj-obs-capture.dll ./uninstall.exe '
+files() { (cd "$plugin" && find . -type f | LC_ALL=C sort | tr '\n' ' '); }
+all='./LICENSE ./THIRD_PARTY_NOTICES.md ./data/locale/en-US.ini ./ntj-obs-capture.dll ./uninstall.exe '
 
-timeout 120 wineboot -i >/dev/null 2>&1
+timeout 120 wineboot -i >/tmp/wineboot.log 2>&1 || { code=$?; cat /tmp/wineboot.log; fail "Wine does not start (exit code $code, 124 is the time limit)"; }
 
 echo "== an OBS that is too old is refused"
 pretend_obs 32.1.2
@@ -26,13 +26,10 @@ code=0; run "$setup" /S || code=$?
 [ "$code" -eq 3 ] || fail "exit code $code instead of 3"
 [ ! -e "$plugin" ] || fail "files were installed"
 
-echo "== installs, and replaces the old folder layout"
+echo "== installs"
 pretend_obs 33.0.3
-mkdir -p "$plugin/bin/64bit"
-echo old > "$plugin/bin/64bit/ntj-obs-capture.dll"
 run "$setup" /S || fail "exit code $?"
 [ "$(files)" = "$all" ] || fail "files are $(files)"
-[ ! -e "$plugin/bin" ] || fail "the old folder is still there"
 cmp "$plugin/ntj-obs-capture.dll" /out/windows/ntj-obs-capture/ntj-obs-capture.dll
 [ "ntj-obs-capture-$(installed_version)-windows-x64-installer.exe" = "$(basename "$setup")" ] || fail "version is '$(installed_version)'"
 
@@ -45,7 +42,11 @@ echo "== stops while OBS uses the plugin"
 cp "$WINEPREFIX/drive_c/windows/system32/ping.exe" "$plugin/ntj-obs-capture.dll"
 wine 'C:\ProgramData\obs-studio\plugins\ntj-obs-capture\ntj-obs-capture.dll' -n 20 127.0.0.1 >/dev/null 2>&1 &
 holder=$!
-sleep 2
+# until the program runs from that file: on a slow PC Wine needs more than a moment, and then nothing would be in use yet
+for _ in $(seq 1 100); do
+  grep -qsF "/ntj-obs-capture.dll" /proc/[0-9]*/maps && break
+  sleep 0.1
+done
 code=0; run "$setup" /S || code=$?
 [ "$code" -eq 2 ] || fail "exit code $code instead of 2"
 cmp "$plugin/ntj-obs-capture.dll" "$WINEPREFIX/drive_c/windows/system32/ping.exe" || fail "the file in use was changed"

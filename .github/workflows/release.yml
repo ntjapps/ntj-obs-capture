@@ -1,0 +1,141 @@
+# Manual only: start it by hand (Actions tab, or `gh workflow run release.yml --ref main`).
+# There is no automatic trigger, because CI minutes cost money.
+#
+# On a branch or on main: builds the Linux tests and the Windows installer and keeps them as an artifact
+# named <plugin>-<version>-<short commit>.
+# On a tag vX.Y.Z that equals the version in CMakeLists.txt: the same, and then a second job also creates
+# a DRAFT GitHub release with the files. Nothing is published until a person presses "Publish release".
+name: release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    outputs:
+      name: ${{ steps.meta.outputs.name }}
+      version: ${{ steps.meta.outputs.version }}
+      release: ${{ steps.meta.outputs.release }}
+      artifact: ${{ steps.meta.outputs.artifact }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read name and version from CMakeLists.txt
+        id: meta
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          name=$(sed -n 's/^project(\([A-Za-z0-9_-]*\) VERSION .*/\1/p' CMakeLists.txt)
+          version=$(sed -n 's/^project([A-Za-z0-9_-]* VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          [ -n "$name" ] || { echo "::error::no project name found in CMakeLists.txt"; exit 1; }
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version '$version' in CMakeLists.txt is not X.Y.Z"
+            exit 1
+          fi
+          release=false
+          if [ "$REF_TYPE" = tag ]; then
+            if [ "$REF_NAME" != "v$version" ]; then
+              echo "::error::tag $REF_NAME does not equal v$version from CMakeLists.txt, so no release is built"
+              exit 1
+            fi
+            release=true
+          fi
+          {
+            echo "name=$name"
+            echo "version=$version"
+            echo "release=$release"
+            echo "artifact=$name-$version-${COMMIT:0:7}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Runner resources
+        run: |
+          set -euo pipefail
+          nproc
+          free -m
+          df -h .
+          docker version --format '{{.Server.Version}}'
+
+      - name: Build and test on Linux
+        run: ./build.sh linux
+
+      - name: Build the Windows installer and try it in Wine
+        # Also after a failed Linux test, so that one run shows every problem. The job still fails then, and the
+        # steps below are skipped: nothing is uploaded from a run with a failed test.
+        if: ${{ !cancelled() && steps.meta.outcome == 'success' }}
+        run: ./build.sh windows
+
+      - name: Name the files and write the SHA-256 file
+        env:
+          NAME: ${{ steps.meta.outputs.name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          installer="$NAME-$VERSION-windows-x64-installer.exe"
+          test -f "$installer"
+          test -f "$NAME-windows-x64.zip"
+          mv "$NAME-windows-x64.zip" "$NAME-$VERSION-windows-x64.zip"
+          sha256sum "$installer" "$NAME-$VERSION-windows-x64.zip" > "$NAME-$VERSION-SHA256SUMS.txt"
+          cat "$NAME-$VERSION-SHA256SUMS.txt"
+          sha256sum --check "$NAME-$VERSION-SHA256SUMS.txt"
+
+      - name: Upload the installer, zip and checksums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.meta.outputs.artifact }}
+          path: |
+            dist/${{ steps.meta.outputs.name }}-${{ steps.meta.outputs.version }}-windows-x64-installer.exe
+            dist/${{ steps.meta.outputs.name }}-${{ steps.meta.outputs.version }}-windows-x64.zip
+            dist/${{ steps.meta.outputs.name }}-${{ steps.meta.outputs.version }}-SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  draft-release:
+    # Only for a tag vX.Y.Z that equals the version in CMakeLists.txt (checked in the build job).
+    needs: build
+    if: needs.build.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download the files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: files
+
+      - name: Check the files again and create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [ "$TAG" = "v$VERSION" ]
+          cd files
+          sha256sum --check "$NAME-$VERSION-SHA256SUMS.txt"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "$NAME $VERSION" \
+            --notes "Windows installer for OBS Studio 33 or newer (GPL-2.0-or-later). Check the download against the SHA-256 file." \
+            "$NAME-$VERSION-windows-x64-installer.exe" \
+            "$NAME-$VERSION-windows-x64.zip" \
+            "$NAME-$VERSION-SHA256SUMS.txt"

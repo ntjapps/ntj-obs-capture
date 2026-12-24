@@ -8,20 +8,44 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(NTJ_BUILD_PLUGIN "Build the OBS plugin (needs libobs)" ON)
 option(NTJ_BUILD_TESTS "Build the unit tests" ON)
-option(NTJ_BUILD_HEADLESS_TEST "Build the headless libobs test (Linux)" OFF)
-# For a cross build: the libobs headers and an import library for obs.dll.
-set(NTJ_OBS_INCLUDE_DIR "" CACHE PATH "Directory with obs-module.h")
+option(NTJ_BUILD_HEADLESS_TEST "Build the headless libobs tests (Linux)" OFF)
+# For a cross build: the libobs headers, the frontend API header, and import libraries for obs.dll and
+# obs-frontend-api.dll.
+set(NTJ_OBS_INCLUDE_DIR "" CACHE STRING "Directories with obs-module.h and obs-frontend-api.h")
 set(NTJ_OBS_IMPORT_LIB "" CACHE FILEPATH "Import library for obs.dll")
+set(NTJ_OBS_FRONTEND_IMPORT_LIB "" CACHE FILEPATH "Import library for obs-frontend-api.dll")
 
 find_package(Threads REQUIRED)
 
-add_library(ntj_capture_core STATIC src/decision.cpp src/http.cpp src/poller.cpp)
+# The NTJ Doctor (src/doctor, see docs/doctor.md). It is copied unchanged into the other NTJ plugins.
+# doctor_core has no libobs calls; doctor_obs (below) is the part that talks to libobs.
+add_library(doctor_core STATIC
+  src/doctor/json.cpp
+  src/doctor/text.cpp
+  src/doctor/section.cpp
+  src/doctor/owner.cpp
+  src/doctor/encoders.cpp
+  src/doctor/estimate.cpp
+  src/doctor/verdict.cpp
+  src/doctor/measure_plan.cpp
+  src/doctor/measure_store.cpp
+  src/doctor/view.cpp
+  src/doctor/sysinfo.cpp)
+target_include_directories(doctor_core PUBLIC src)
+target_compile_options(doctor_core PRIVATE -Wall -Wextra)
+if(NOT WIN32)
+  # Each plugin has its own copy of the doctor; none may be taken for another one's.
+  target_compile_options(doctor_core PRIVATE -fvisibility=hidden)
+endif()
+target_link_libraries(doctor_core PUBLIC Threads::Threads)
+if(WIN32)
+  target_link_libraries(doctor_core PUBLIC advapi32)
+endif()
+
+add_library(ntj_capture_core STATIC src/logic.cpp src/pacing.cpp src/scale_kernels.cpp src/scale_packed.cpp src/doctor_section.cpp)
 target_include_directories(ntj_capture_core PUBLIC src)
 target_compile_options(ntj_capture_core PRIVATE -Wall -Wextra)
-target_link_libraries(ntj_capture_core PUBLIC Threads::Threads)
-if(WIN32)
-  target_link_libraries(ntj_capture_core PUBLIC ws2_32)
-endif()
+target_link_libraries(ntj_capture_core PUBLIC Threads::Threads doctor_core)
 
 if(NTJ_BUILD_TESTS)
   enable_testing()
@@ -29,6 +53,10 @@ if(NTJ_BUILD_TESTS)
   target_compile_options(unit_tests PRIVATE -Wall -Wextra)
   target_link_libraries(unit_tests PRIVATE ntj_capture_core)
   add_test(NAME unit_tests COMMAND unit_tests)
+  add_executable(packed_tests tests/packed_tests.cpp)
+  target_compile_options(packed_tests PRIVATE -Wall -Wextra)
+  target_link_libraries(packed_tests PRIVATE ntj_capture_core)
+  add_test(NAME packed_tests COMMAND packed_tests)
 endif()
 
 if(NTJ_BUILD_PLUGIN OR NTJ_BUILD_HEADLESS_TEST)
@@ -38,11 +66,27 @@ if(NTJ_BUILD_PLUGIN OR NTJ_BUILD_HEADLESS_TEST)
       IMPORTED_LOCATION "${NTJ_OBS_IMPORT_LIB}"
       IMPORTED_IMPLIB "${NTJ_OBS_IMPORT_LIB}"
       INTERFACE_INCLUDE_DIRECTORIES "${NTJ_OBS_INCLUDE_DIR}")
+    add_library(frontend_for_plugin SHARED IMPORTED)
+    set_target_properties(frontend_for_plugin PROPERTIES
+      IMPORTED_LOCATION "${NTJ_OBS_FRONTEND_IMPORT_LIB}"
+      IMPORTED_IMPLIB "${NTJ_OBS_FRONTEND_IMPORT_LIB}"
+      INTERFACE_INCLUDE_DIRECTORIES "${NTJ_OBS_INCLUDE_DIR}")
   else()
     find_package(libobs REQUIRED)
+    find_package(obs-frontend-api REQUIRED)
     add_library(obs_for_plugin INTERFACE)
     target_link_libraries(obs_for_plugin INTERFACE OBS::libobs)
+    add_library(frontend_for_plugin INTERFACE)
+    target_link_libraries(frontend_for_plugin INTERFACE OBS::obs-frontend-api)
   endif()
+
+  add_library(doctor_obs STATIC src/doctor/collect.cpp src/doctor/measure.cpp src/doctor/doctor.cpp)
+  target_compile_options(doctor_obs PRIVATE -Wall -Wextra)
+  if(NOT WIN32)
+    target_compile_options(doctor_obs PRIVATE -fvisibility=hidden)
+  endif()
+  # The frontend is linked by whoever uses it: the plugin links OBS's, the tests link a stand-in.
+  target_link_libraries(doctor_obs PUBLIC doctor_core obs_for_plugin frontend_for_plugin)
 endif()
 
 if(NTJ_BUILD_PLUGIN)
@@ -50,24 +94,26 @@ if(NTJ_BUILD_PLUGIN)
 
   add_library(ntj-obs-capture MODULE
     src/plugin-main.cpp
-    src/mcam-source.cpp
-    src/phone_client.cpp
-    src/status_json.cpp)
+    src/session.cpp
+    src/settings.cpp
+    src/own_sound.cpp
+    src/frame_tap.cpp
+    src/doctor_provider.cpp)
   set_target_properties(ntj-obs-capture PROPERTIES PREFIX "")
   target_include_directories(ntj-obs-capture PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
   target_compile_options(ntj-obs-capture PRIVATE -Wall -Wextra)
-  target_link_libraries(ntj-obs-capture PRIVATE ntj_capture_core obs_for_plugin)
+  target_link_libraries(ntj-obs-capture PRIVATE ntj_capture_core doctor_obs obs_for_plugin frontend_for_plugin)
 
   if(WIN32)
     target_link_options(ntj-obs-capture PRIVATE
       -static -static-libgcc -static-libstdc++
       ${CMAKE_CURRENT_SOURCE_DIR}/src/exports.def)
+    target_link_libraries(ntj-obs-capture PRIVATE user32)
   else()
     target_compile_options(ntj-obs-capture PRIVATE -fvisibility=hidden)
   endif()
 
-  # OBS 33 reads <name>/<name>.dll and <name>/data. It still accepts <name>/bin/64bit, the only layout
-  # that older versions know, but calls it a legacy location.
+  # OBS 33 reads <name>/<name>.dll and <name>/data.
   if(WIN32)
     set(NTJ_BINARY_DIR ntj-obs-capture)
   else()
@@ -77,15 +123,34 @@ if(NTJ_BUILD_PLUGIN)
     LIBRARY DESTINATION ${NTJ_BINARY_DIR}
     RUNTIME DESTINATION ${NTJ_BINARY_DIR})
   install(DIRECTORY data/ DESTINATION ntj-obs-capture/data)
+  # The licences ask that these texts go with the program.
+  install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION ntj-obs-capture)
 endif()
 
 if(NTJ_BUILD_HEADLESS_TEST)
+  find_library(X11_LIBRARY X11 REQUIRED)
+
+  # Stands in for libobs-frontend-api (same soname). Loaded first, through LD_LIBRARY_PATH.
+  add_library(fake_frontend SHARED tests/fake_frontend.cpp)
+  set_target_properties(fake_frontend PROPERTIES
+    OUTPUT_NAME obs-frontend-api
+    VERSION 30 SOVERSION 30
+    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/fake)
+  target_link_libraries(fake_frontend PRIVATE obs_for_plugin)
+  target_compile_options(fake_frontend PRIVATE -Wall -Wextra)
+
+  add_library(obs_bench STATIC tests/obs_bench.cpp)
+  target_include_directories(obs_bench PUBLIC tests)
+  target_compile_options(obs_bench PRIVATE -Wall -Wextra)
+  target_link_libraries(obs_bench PUBLIC obs_for_plugin ${X11_LIBRARY} Threads::Threads)
+
   add_executable(headless_test tests/headless_test.cpp)
   target_compile_options(headless_test PRIVATE -Wall -Wextra)
-  find_library(X11_LIBRARY X11 REQUIRED)
-  target_link_libraries(headless_test PRIVATE ntj_capture_core obs_for_plugin ${X11_LIBRARY})
+  target_link_libraries(headless_test PRIVATE ntj_capture_core obs_bench fake_frontend)
 
-  add_executable(srt_test tests/srt_test.cpp)
-  target_compile_options(srt_test PRIVATE -Wall -Wextra)
-  target_link_libraries(srt_test PRIVATE ntj_capture_core obs_for_plugin ${X11_LIBRARY})
+  add_executable(tap_test tests/tap_test.cpp src/frame_tap.cpp)
+  target_include_directories(tap_test PRIVATE src)
+  # GCC 15 at -O3 cannot see that Plane[4] is filled before it is read in tests/tap_test.cpp (make_base)
+  target_compile_options(tap_test PRIVATE -Wall -Wextra -Wno-error=maybe-uninitialized)
+  target_link_libraries(tap_test PRIVATE ntj_capture_core obs_bench)
 endif()

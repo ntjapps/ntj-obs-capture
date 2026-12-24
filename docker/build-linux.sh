@@ -2,8 +2,7 @@
 # Runs inside the Linux container.
 #   /src   the project (read only)
 #   /out   result
-# Builds with -Wall -Wextra -Werror, runs the unit tests, then runs the plugin
-# in a real libobs against the fake phone.
+# Builds with -Wall -Wextra -Werror, runs the unit tests, then records with the plugin in a real libobs.
 set -euo pipefail
 
 work=$(mktemp -d /tmp/ntj-linux.XXXXXX)
@@ -15,30 +14,31 @@ cmake -S /src -B "$work/build" -G Ninja \
   -DCMAKE_CXX_FLAGS="-Werror" \
   -DNTJ_BUILD_HEADLESS_TEST=ON \
   -DCMAKE_INSTALL_PREFIX=/out/linux
-cmake --build "$work/build" -j2
+if [ -n "${NTJ_SKIP_TAP:-}" ]; then
+  cmake --build "$work/build" -j2 --target ntj-obs-capture unit_tests packed_tests headless_test fake_frontend
+else
+  cmake --build "$work/build" -j2
+fi
 cmake --install "$work/build" --strip
 
 echo "== unit tests"
 timeout 120 "$work/build/unit_tests"
+timeout 120 "$work/build/packed_tests"
 
-echo "== integration test against the fake phone, in a real libobs"
-port=18080
-python3 -I /src/tests/fake_phone.py --port "$port" > "$work/phone.log" 2>&1 &
-phone_pid=$!
-trap 'kill $phone_pid 2>/dev/null || true' EXIT
-sleep 1
-timeout 300 xvfb-run -a -s "-screen 0 1280x720x24" \
-  "$work/build/headless_test" \
-  /out/linux/ntj-obs-capture/bin/64bit/ntj-obs-capture.so \
-  /out/linux/ntj-obs-capture/data \
-  "$port"
+plugin=/out/linux/ntj-obs-capture/bin/64bit/ntj-obs-capture.so
+data=/out/linux/ntj-obs-capture/data
+# The fake frontend API has the soname of the real one and is found first.
+export LD_LIBRARY_PATH="$work/build/fake"
 
-echo "== SRT test: OBS's real Media Source and a real stream"
-timeout 180 xvfb-run -a -s "-screen 0 1280x720x24" \
-  "$work/build/srt_test" \
-  /out/linux/ntj-obs-capture/bin/64bit/ntj-obs-capture.so \
-  /out/linux/ntj-obs-capture/data \
-  "$port" \
-  /usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg.so \
-  /usr/share/obs/obs-plugins/obs-ffmpeg
+echo "== the direct path (tests/tap_test.cpp)"
+if [ -n "${NTJ_SKIP_TAP:-}" ]; then
+  echo "skipped (NTJ_SKIP_TAP is set, only for working on the other tests)"
+else
+  timeout 420 xvfb-run -a -s "-screen 0 1280x720x24" "$work/build/tap_test"
+fi
+
+echo "== the plugin in a real libobs: recording, checks of the files, CPU table"
+mkdir "$work/run"
+timeout 1200 xvfb-run -a -s "-screen 0 1280x720x24" \
+  "$work/build/headless_test" "$plugin" "$data" "$work/run" /src/tests/verify_media.py
 rm -rf "$work"
