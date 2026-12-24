@@ -10,7 +10,7 @@ OBS Studio plugin (C++17, libobs and OBS's C frontend interface, no Qt) that rec
 - Logic that needs no libobs stays free of it, so that the unit tests run without OBS.
 - Never commit OBS binaries. Downloads go to `.cache/`, results to `dist/`; both are git-ignored.
 - Build and test only with `./build.sh` (capped containers). It must pass before every commit.
-- Keep this repository private.
+- This repository is public (GPL-2.0-or-later). Keep private names, e-mail addresses, server paths, host names and keys out of every file and of the history.
 
 ## Git
 

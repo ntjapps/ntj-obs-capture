@@ -1,8 +1,8 @@
 # ntj-obs-capture
 
-An OBS Studio plugin that records chosen cameras, sources and scenes to files of their own while OBS streams or records: the raw footage for editing later. It is built to cost as little as possible: internal use, closed source, OBS 33 on Windows.
+An OBS Studio plugin that records chosen cameras, sources and scenes to files of their own while OBS streams or records: the raw footage for editing later. It is built to cost as little as possible: free and open source (GPL-2.0-or-later, see [LICENSE](LICENSE)), OBS 33 on Windows.
 
-**State: in development.** The design is in `docs/design.md`.
+**State: in development. There is no finished release yet; the working code follows here soon.** The design is in `docs/design.md`.
 
 ## What it does
 
