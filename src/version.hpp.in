@@ -1,0 +1,2 @@
+#pragma once
+#define NTJ_PLUGIN_VERSION "@PROJECT_VERSION@"
