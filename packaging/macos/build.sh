@@ -68,7 +68,7 @@ echo "== the plugin"
 common=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-Werror "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
   "-DCMAKE_OSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET")
 cmake -S "$root" -B "$work/build" "${common[@]}" \
-  -DNTJ_OBS_INCLUDE_DIR="$work/src/libobs;$work/gen;$work/deps/include" \
+  -DNTJ_OBS_INCLUDE_DIR="$work/src/libobs;$work/src/frontend/api;$work/gen;$work/deps/include" \
   -DNTJ_OBS_IMPORT_LIB="$work/lib/libobs.dylib" \
   -DNTJ_FRONTEND_INCLUDE_DIR="$work/src/frontend/api" \
   -DNTJ_FRONTEND_IMPORT_LIB="$work/lib/obs-frontend-api.dylib" \
