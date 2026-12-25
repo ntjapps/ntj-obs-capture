@@ -16,7 +16,10 @@ run() { timeout 60 wine "$@"; }
 installed_version() { (run reg query "$ours" /reg:64 /v DisplayVersion 2>/dev/null || true) | tr -d '\r' | awk '/DisplayVersion/ {print $3}'; }
 pretend_obs() { run reg add "$obs" /reg:32 /v DisplayVersion /d "$1" /f >/dev/null; }
 files() { (cd "$plugin" && find . -type f | LC_ALL=C sort | tr '\n' ' '); }
-all='./LICENSE ./THIRD_PARTY_NOTICES.md ./data/locale/en-US.ini ./ntj-obs-capture.dll ./uninstall.exe '
+built=/out/windows/ntj-obs-capture
+panel=
+[ ! -f "$built/ntj-obs-capture-panel.dll" ] || panel='./ntj-obs-capture-panel.dll '
+all="./LICENSE ./THIRD_PARTY_NOTICES.md ./data/locale/en-US.ini $panel./ntj-obs-capture.dll ./uninstall.exe "
 
 timeout 120 wineboot -i >/tmp/wineboot.log 2>&1 || { code=$?; cat /tmp/wineboot.log; fail "Wine does not start (exit code $code, 124 is the time limit)"; }
 
@@ -30,12 +33,21 @@ echo "== installs"
 pretend_obs 33.0.3
 run "$setup" /S || fail "exit code $?"
 [ "$(files)" = "$all" ] || fail "files are $(files)"
-cmp "$plugin/ntj-obs-capture.dll" /out/windows/ntj-obs-capture/ntj-obs-capture.dll
+cmp "$plugin/ntj-obs-capture.dll" "$built/ntj-obs-capture.dll"
+[ -z "$panel" ] || cmp "$plugin/ntj-obs-capture-panel.dll" "$built/ntj-obs-capture-panel.dll"
 [ "ntj-obs-capture-$(installed_version)-windows-x64-installer.exe" = "$(basename "$setup")" ] || fail "version is '$(installed_version)'"
 
 echo "== installs again over itself"
 run "$setup" /S || fail "exit code $?"
 [ "$(files)" = "$all" ] || fail "files are $(files)"
+
+if [ -n "$panel" ]; then
+  echo "== updates an install that has no side panel yet"
+  rm "$plugin/ntj-obs-capture-panel.dll"
+  run "$setup" /S || fail "exit code $?"
+  [ "$(files)" = "$all" ] || fail "files are $(files)"
+  cmp "$plugin/ntj-obs-capture-panel.dll" "$built/ntj-obs-capture-panel.dll"
+fi
 
 echo "== stops while OBS uses the plugin"
 # Windows does not delete a program file that is running, just like a loaded DLL. So a program takes its place.
@@ -52,7 +64,7 @@ code=0; run "$setup" /S || code=$?
 cmp "$plugin/ntj-obs-capture.dll" "$WINEPREFIX/drive_c/windows/system32/ping.exe" || fail "the file in use was changed"
 wait "$holder" || true
 run "$setup" /S || fail "exit code $?"
-cmp "$plugin/ntj-obs-capture.dll" /out/windows/ntj-obs-capture/ntj-obs-capture.dll
+cmp "$plugin/ntj-obs-capture.dll" "$built/ntj-obs-capture.dll"
 
 echo "== removes its own files only"
 echo mine > "$plugin/notes.txt"

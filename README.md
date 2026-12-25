@@ -4,11 +4,11 @@ A plugin for OBS Studio on Windows. It records chosen cameras, sources and scene
 
 It is built to cost as little of the PC as possible. It is free and open source, licence GPL-2.0-or-later.
 
-**State: version 0.1.0, first version.** It was built and tested on Linux in the real core of OBS (OBS 32.1.0). The Windows version is built against OBS 33.0.3, and its installer was tried in Wine only. It has not been tried in OBS on a real Windows PC, with a real camera or with a hardware encoder. Treat the first run on your PC as a test, and do not make these files your only recording yet. Details: [What was tested](#what-was-tested).
+**State: version 0.1.0, first version.** It was built and tested on Linux in the real core of OBS (OBS 32.1.0). The Windows version is built against OBS 33.0.3, and its installer was tried in Wine only. The build on GitHub also starts the real OBS 33.0.3 on a Windows machine without a graphics card and records a plain colour picture with it. It has not been tried on a real streaming PC, with a real camera or with a hardware encoder. Treat the first run on your PC as a test, and do not make these files your only recording yet. Details: [What was tested](#what-was-tested).
 
 ## Contents
 
-- For the media team: [What it does](#what-it-does) | [What you need](#what-you-need) | [Install](#install) | [First use](#first-use) | [The files](#the-files) | [The switching log](#the-switching-log) | [All settings](#all-settings) | [Example setups](#example-setups) | [The other NTJ plugins](#together-with-the-other-ntj-plugins) | [NTJ Doctor](#ntj-doctor) | [Resource use and delay](#resource-use-and-delay) | [Problems and solutions](#problems-and-solutions) | [Known limits](#known-limits)
+- For the media team: [What it does](#what-it-does) | [What you need](#what-you-need) | [Install](#install) | [First use](#first-use) | [The side panel](#the-side-panel) | [The files](#the-files) | [The switching log](#the-switching-log) | [All settings](#all-settings) | [Example setups](#example-setups) | [The other NTJ plugins](#together-with-the-other-ntj-plugins) | [NTJ Doctor](#ntj-doctor) | [Resource use and delay](#resource-use-and-delay) | [Problems and solutions](#problems-and-solutions) | [Known limits](#known-limits)
 - For developers: [How it works](#how-it-works) | [Measured cost in full](#measured-cost-in-full) | [Building and testing](#building-and-testing) | [What was tested](#what-was-tested) | [Licence](#licence)
 
 ## What it does
@@ -20,6 +20,7 @@ It is built to cost as little of the PC as possible. It is free and open source,
 - **It tells you when something is lost**: a file that stopped, a camera without a picture, a full disk, a PC that is too slow.
 - **It notes who was on air.** The [switching log](#the-switching-log) says which camera was live or only selected, and when.
 - **It costs nothing while nothing is recorded.**
+- **It has a side panel in OBS** that shows what records, with Start, Stop and Settings. See [The side panel](#the-side-panel).
 
 What it does not do:
 
@@ -77,7 +78,7 @@ The version stays 0.1.0 for now, so two different builds can have the same file 
 
 ### 3. Check that OBS has loaded it
 
-The Tools menu of OBS now has "NTJ Capture settings" and "NTJ Capture start / stop". In Help, Log Files, the current log has this line:
+The Tools menu of OBS now has "NTJ Capture settings" and "NTJ Capture start / stop", and the Docks menu has **"NTJ ISO recorder"** ([the side panel](#the-side-panel)). In Help, Log Files, the current log has this line:
 
 ```
 [ntj-obs-capture] version 0.1.0 loaded
@@ -114,6 +115,7 @@ The result must look like this:
 
 ```
 ...\plugins\ntj-obs-capture\ntj-obs-capture.dll
+...\plugins\ntj-obs-capture\ntj-obs-capture-panel.dll
 ...\plugins\ntj-obs-capture\data\locale\en-US.ini
 ```
 
@@ -155,6 +157,74 @@ Do this on a quiet day, not before a service.
 **A change of the ticks or settings while files record** counts only from the next start. Press "Stop now", then "Start now". That makes a new folder.
 
 **Phones:** hold the phone as you need it and go live on it **before** the recording starts. The size of the file is fixed by the first picture.
+
+## The side panel
+
+The plugin adds a panel to the OBS window: **NTJ ISO recorder**. It shows whether files are recorded, what each camera does and how long the disk lasts, and it has the buttons Start, Stop and Settings. The Tools menu entries work as before; you do not need the panel.
+
+### Show it
+
+1. In OBS, open the **Docks** menu and tick **"NTJ ISO recorder"**. The panel is hidden until you do this once.
+2. It opens as a small window of its own. Drag it by its title bar to a side of the OBS window.
+3. OBS remembers the place for the next start. If you cannot move it, untick **Lock Docks** in the Docks menu.
+
+### What it shows
+
+At the top, one coloured word for the whole recorder:
+
+| Word | Colour | Meaning |
+|---|---|---|
+| "Not recording" | grey | Nothing is recorded |
+| "Not recording" | red | The last recording ended early or lost pictures, or the last start did not work. The box under the word says why. |
+| "Not recording" | yellow | The settings cannot be saved |
+| "Starting", "Waiting for a picture", "Finishing the files" | blue | Wait |
+| "RECORDING" | green | Files are recorded and nothing is wrong |
+| "RECORDING" | yellow | Files are recorded, **but something is wrong or worth a look**: read the box and the lines below |
+| "RECORDING", "Finishing the files" | red | Less than 10 minutes of disk space are left, or the disk does not answer |
+| "State not up to date" | yellow | The panel could not read the state for some seconds, for example while OBS is busy. What is below is old. |
+
+Under the word are the time since the start, how many files record and their size. Then a box with a warning when there is one. Then each file of the recording: the name of its camera or scene, one coloured word and a line with the lost pictures, the encoder and the size.
+
+| Word of a file | Colour | Meaning |
+|---|---|---|
+| "Recording" | green | All is well |
+| "Waiting for a picture" | blue | The camera sends nothing yet |
+| "NO PICTURE since 10:12:05" | red | The camera went quiet. The file goes on with the last picture. |
+| "PICTURES ARE LOST 12%" | red | See [What "PICTURES ARE LOST" means](#what-pictures-are-lost-means) |
+| "Recording, pictures were lost" | yellow | It was so earlier; now it is fine |
+| "Ended early", "Failed" | red | This file is not recorded any more. The line under it says why. |
+| "Stopping", "Finishing" | blue | Wait |
+| "Stopped" | grey, or yellow when pictures were lost | Stopped |
+
+The last line is the **disk time**: how long the free space lasts, until the 2 GB at which the plugin ends the recording. It is an estimate from how fast the files grew in the last minute, so it moves with the pictures. It says "measuring" for the first 10 seconds, and there is a warning below 30 minutes. It is shown only while files record.
+
+While nothing is recorded, the panel lists no cameras: what is ticked is in the settings.
+
+### The buttons
+
+- **Start** works with **one press**, like "Start now" in the settings. It works only while nothing records.
+- **Stop needs two presses.** The first press turns the button red, "Press again to stop". Press it again within 4 seconds. A double click does not stop.
+- **Settings** opens the settings window.
+
+After Start or Stop, the OBS window can wait a moment, as with the Tools menu.
+
+### What it never shows
+
+The panel can be on a screen that other people see. It shows **no folder and no path of a file**, and no server address: where a message has one, the panel says "(hidden)". It does show the names of your sources.
+
+The panel reads the state once a second while you can see it. Hidden, behind another panel's tab or with OBS minimized, it reads nothing.
+
+### When the panel is missing
+
+The Docks menu has no "NTJ ISO recorder": look in the log (Help, Log Files).
+
+| Line in the log | What to do |
+|---|---|
+| "side panel added to the Docks menu" | It is there. Tick it in the Docks menu; it can be a small window behind the OBS window. |
+| "side panel not installed" | The file `ntj-obs-capture-panel.dll` is not next to `ntj-obs-capture.dll`. Run the installer again, or copy the whole folder of the zip. |
+| "side panel not loaded, use the Tools menu" | The file cannot be used. Install the plugin again, and check that OBS is 33.0 or later. |
+
+Everything else works without the panel. In OBS's Safe Mode there is no panel, because OBS loads no plugins there.
 
 ## The files
 
@@ -549,6 +619,7 @@ The status shows the encoder in brackets: `obs_x264` is the processor, `obs_qsv1
 
 | What you see | What to do |
 |---|---|
+| The Docks menu has no "NTJ ISO recorder" | See [When the panel is missing](#when-the-panel-is-missing). |
 | My change of the ticks is gone | The window was closed with Cancel. Use OK. |
 | "THE SETTINGS CANNOT BE SAVED (is the disk full?). ..." in the status | Make room, or check that you may write in the folder of the OBS profile. Then press "Refresh this text": the plugin saves again. |
 | My last change of the settings is gone after a restart | It could not be saved: OBS's log says "cannot save the settings to ...". The settings before that change are still there. |
@@ -607,8 +678,9 @@ The status shows the encoder in brackets: `obs_x264` is the processor, `obs_qsv1
 
 **Windows**
 
-- The installer is not signed, so Windows warns about it.
-- The messages in boxes, the taskbar flash and the keeping awake are parts for Windows that were built but not run in a test.
+- The installer is not signed, so Windows warns about it. The DLLs are not signed either.
+- The side panel is made for the Qt of OBS 33. A later OBS may need a new build of the plugin for the panel; without it, everything else still works.
+- The messages in boxes, the taskbar flash and the keeping awake are parts for Windows that no test looks at.
 
 ---
 
@@ -631,8 +703,9 @@ The design and the cost budget are in [docs/design.md](docs/design.md). In short
 - **Doctor**: `src/doctor_section.*` builds this plugin's section without libobs, `src/doctor_provider.cpp` reads OBS for it. The section has one encode workload for each size, rate and path, with the real encoder settings (x264 ultrafast as the way out), one canvas workload for each size of drawn sources, the disk use and the recording folder. The plugin's own note counts 0.33 of a core for each 720p30 x264 file against the capacity of the PC. Ticks of another scene collection are not counted as missing. `src/doctor/` is a copy of the doctor in ntj-obs-mcam; do not change it here.
 - **Stream protection**: `Guard` in `src/logic.*` decides, `guard_step` in `src/session.cpp` reads OBS's lagged frames and the skipped frames of every live output that has a service.
 - **Messages**: `hold_on_air` in `src/logic.hpp` is the one table of which message waits while something streams. Only one box is open at a time; texts that come meanwhile are shown together in the next one. While a text is held, and only then, one thread looks every 2 seconds whether a stream still runs. On Linux all messages are in the log only.
-- **Settings**: a private source whose properties window is the settings window, so the plugin needs no Qt. Stored as `ntj-capture.json` in the folder of the OBS profile, by the id of the source. Each profile has a source of its own, which saves only to the file of its profile.
+- **Settings**: a private source whose properties window is the settings window, so this needs no Qt. Stored as `ntj-capture.json` in the folder of the OBS profile, by the id of the source. Each profile has a source of its own, which saves only to the file of its profile.
 - **Small files** (settings, `start-times.txt`, the table of the switching log) are written by `src/safe_file.*`, which knows whether every byte was accepted, and replace a good file only then. OBS's own helpers do not tell when the disk is full.
+- **The side panel** is a second DLL, `ntj-obs-capture-panel.dll`, and the only part that uses Qt. It uses the Qt of the user's OBS and is built with Microsoft's compiler, as OBS's Qt is; the plugin itself is built with mingw-w64. The two talk through a small C interface (`src/dock/ntj_panel_api.h`). The plugin loads the panel when OBS has it beside the plugin, and works without it. What it shows is made in `panel_state` in `src/logic.cpp` from the facts that `session::panel_facts` reads without waiting for a lock.
 
 ### Files
 
@@ -656,7 +729,10 @@ src/own_sound.*, src/sound_window.hpp   main mix and own sound
 src/switch_log.*, src/switch_log_obs.*  the switching log
 src/doctor_section.*, src/doctor_provider.cpp   this plugin's section for the NTJ Doctor
 src/doctor/                    the NTJ Doctor, the same in every NTJ plugin
-tests/                         unit tests, tests in a real libobs, the CPU table
+src/dock/                      the side panel: C interface, loader, panel/ (Qt, built with MSVC), tests/,
+                               try/ (the trial in the real OBS on Windows); the same in ntj-obs-vertical
+tests/                         unit tests, tests in a real libobs, the CPU table,
+                               panel-try/ (the steps of the trial in the real OBS)
 tools/switch_labels.py         labels and table from a switching log
 ```
 
@@ -757,19 +833,22 @@ NTJ_CPUS=4 ./build.sh linux   # tests with 4 processors (adds the stream rows of
 
 `build.sh` refuses to start when less than 2.5 GB of memory is free. Results are in `dist/` (not in git). There the zip is called `ntj-obs-capture-windows-x64.zip`; the workflow on GitHub adds the version to its name and makes the SHA-256 file. The version is in `CMakeLists.txt`.
 
-`./build.sh linux` builds with `-Wall -Wextra -Werror` in Ubuntu 26.04 (OBS 32.1.0 packages), then runs the unit tests, the tests of the direct path, the tests of the switching log, and the plugin in a real libobs with the CPU table.
+`./build.sh linux` builds with `-Wall -Wextra -Werror` in Ubuntu 26.04 (OBS 32.1.0 packages), builds the side panel with the Qt 6 of Ubuntu and tests it without a screen (pictures in `dist/panel-pictures-linux`), then runs the unit tests, the tests of the direct path, the tests of the switching log, and the plugin in a real libobs, also with a stand-in for the side panel, and with the CPU table.
 
-`./build.sh windows` downloads the OBS 33.0.3 sources and Windows zip, checks them against a pinned SHA-256, and only reads them. It cross-compiles the DLL with mingw-w64, checks its imports (only OBS's DLLs and Windows system DLLs) and exports, builds the installer with NSIS, and tries it in Wine without network: an OBS that is too old is refused, install (also without OBS), update, a plugin in use, removing only its own files.
+`./build.sh windows` downloads the OBS 33.0.3 sources and Windows zip, checks them against a pinned SHA-256, and only reads them. It cross-compiles the DLL with mingw-w64, checks its imports (only OBS's DLLs and Windows system DLLs) and exports, takes the side panel from `dist/panel/` and checks what it exports and imports, builds the installer with NSIS, and tries it in Wine without network: an OBS that is too old is refused, install (also without OBS), update, a plugin in use, removing only its own files.
+
+The side panel needs Microsoft's compiler, so it is built on Windows: `pwsh src/dock/panel/build-panel.ps1` (Visual Studio 2022 with toolset 14.44, CMake; it downloads the Qt that OBS is built with and checks its SHA-256). It runs the panel's tests and writes `dist/panel/ntj-obs-capture-panel.dll`. Without this file `./build.sh windows` stops; `NTJ_WITHOUT_PANEL=1 ./build.sh windows` makes an installer without the panel.
 
 ### Build on GitHub
 
-Actions, "release", "Run workflow" (command line: `gh workflow run release.yml --ref <branch or tag>`). The workflow is manual only and has no automatic trigger. It runs the Linux tests and the Windows build and keeps the installer, the zip and the SHA-256 file as an artifact for 1 day. Started on a tag `vX.Y.Z` that equals the version in `CMakeLists.txt`, it also makes a draft release. Only maintainers see a draft, until one of them publishes it.
+Actions, "release", "Run workflow" (command line: `gh workflow run release.yml --ref <branch or tag>`). The workflow is manual only and has no automatic trigger. It builds and tests the side panel on Windows, runs the Linux tests and the Windows build, and keeps the installer, the zip and the SHA-256 file as an artifact for 1 day. A last job on Windows starts the real OBS 33.0.3 with the built zip three times (and once without the plugin, to compare what OBS itself reports as not freed) and keeps pictures of the panel and OBS's logs as the artifact `obs-proof` (`src/dock/try/try-in-obs.ps1`). Started on a tag `vX.Y.Z` that equals the version in `CMakeLists.txt`, it also makes a draft release. Only maintainers see a draft, until one of them publishes it.
 
 ## What was tested
 
 | Part | Tested | Not tested |
 |---|---|---|
-| Windows DLL | Compiled, imports and exports checked | **Never loaded into OBS on Windows.** Thread priority, keeping awake, message boxes and the C runtime handling only compile. |
+| Windows DLL | Compiled, imports and exports checked. Loaded into OBS 33.0.3 on a Windows machine of GitHub without a graphics card, where it records a colour picture (canvas path, x264) | **A real streaming PC.** A camera (the direct path) on Windows. Thread priority, keeping awake and message boxes are not checked. |
+| Side panel | Its own tests on Linux and Windows. In OBS 33.0.3 on that machine: hidden at first, docked again at the next start, Start, Stop with two presses, Settings, the disk time, no folder shown, light and dark theme, and OBS works with a broken panel file | A real PC, dragging it by hand, a later OBS |
 | Installer | In Wine only | Real Windows |
 | Encoders | x264; the order and the way out with a stand-in | **Quick Sync, NVENC, AMF: never run.** Their settings are from OBS's source. Expect that one of them needs a change on first use. |
 | Cameras | Test cameras made by the test: many formats, sizes, rates and delays, 8 at once | Real cameras, the phone source of ntj-obs-mcam |
@@ -780,6 +859,7 @@ Actions, "release", "Run workflow" (command line: `gh workflow run release.yml -
 
 In more detail, what `./build.sh linux` checks:
 
+- **The side panel:** its own tests without a screen; what it is told for each state of the recorder (also the disk time and that no folder is in it), in unit tests; and in a real libobs with a stand-in for the panel: that reading never waits for a lock, Start, Stop and Settings, a panel that does not fit, a dock name that is taken, and that the panel goes before the files are finished when OBS closes.
 - **Unit tests (without OBS):** the doctor's section (workloads, settings, measured and estimated disk, lost pictures, 8 items, nothing ticked, a round trip through the doctor's strict reader), the lost-pictures watch and its meter, which message waits while OBS streams, the H.265 chain, the guard (its allowance for a PC that lagged before, half rate, ending only with a stream, giving up, the streams of other plugins), the message queue, the message for missing sources, file names (forbidden characters, reserved names, length, equal names), sizes and rates, the encoder order with a stand-in list (the three encoders that crash OBS with pictures from memory are never offered), the disk rule, the status texts, the SSSE3 routines against plain C, the time line of the own sound, and small files on a full disk (two saves in a row change neither the file nor its `.bak`).
 - **The direct path (`tests/tap_test.cpp`):** timing, rates, formats (also 4:2:2, YUY2, YVYU, UYVY and BGRA) and which way each takes, the 3:2 reduction, the conversion at the same size, upright and square cameras, sizes that do not come out even (1366x768, 2340x1080: no black line at an edge), a camera that is turned or changes its size, format or range while recorded, a deleted source, 8 cameras at once. Its pacing, also with a delay that rises for good, and a 60 fps camera at half rate.
 - **The real plugin in a real libobs** (software OpenGL, a stand-in for OBS's window), with the files checked by ffprobe and ffmpeg:

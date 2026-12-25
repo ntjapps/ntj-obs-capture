@@ -7,6 +7,8 @@
 //
 // usage: headless_test <plugin.so> <plugin data dir> <work dir> <verify_media.py>
 //        headless_test --child <same>        records until it is killed (used by the kill test)
+//        headless_test --panel <same>        the side panel, with the stand-in named in NTJ_STUB_PANEL; also --panel-bad
+//                                            and --panel-used
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -27,6 +29,7 @@
 #include <vector>
 
 #include <dirent.h>
+#include <dlfcn.h>
 #include <execinfo.h>
 #include <signal.h>
 #include <fcntl.h>
@@ -67,6 +70,12 @@ int fake_properties_opened(void);
 void fake_reset(void);
 void fake_set_active(bool streaming, bool recording);
 void fake_set_collection(const char *name);
+void fake_set_dock_log(void (*fn)(const char *));
+void fake_use_dock_id(const char *id);
+int fake_dock_count(void);
+void fake_dock(int index, char *text, int size);
+int fake_dock_errors(void);
+void fake_exited(void);
 }
 
 // ----------------------------------------------------------------------------------------- checks
@@ -2980,6 +2989,225 @@ static void scenario_kill(const char *self, const char *plugin, const char *data
 	CHECK(num(s, "audio_tracks") == 2, "tracks of the drawing file: %s", strv(s, "audio_tracks").c_str());
 }
 
+// ------------------------------------------------------------------------------- the side panel
+
+static std::string g_dock_calls; // "create add_dock detach remove_dock "
+static std::string g_status_at_detach;
+static void dock_call(const char *what)
+{
+	g_dock_calls += std::string(what) + " ";
+	if (std::strcmp(what, "detach") == 0 && g_settings)
+		g_status_at_detach = status();
+}
+static const ntj_panel_host *g_host = nullptr;
+
+// Every text of a state in one, to look for what must not be in it.
+static std::string texts_of(const ntj_panel_state &s)
+{
+	std::string all = std::string(s.headline) + "\n" + s.summary + "\n" + s.warning + "\n" + s.note;
+	for (uint32_t i = 0; i < s.row_count && i < NTJ_PANEL_ROWS; i++)
+		all += std::string("\n") + s.rows[i].name + "|" + s.rows[i].state + "|" + s.rows[i].detail;
+	return all;
+}
+static std::string g_seen; // the texts of every state that was read
+
+// As the panel does: a state that is busy just now (a thread writes it) is asked for again.
+static ntj_panel_state panel_read_now()
+{
+	ntj_panel_state s = {};
+	int32_t r = 0;
+	for (int i = 0; i < 100 && r != 1; i++) {
+		if (i)
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		s = ntj_panel_state();
+		s.size = sizeof(s);
+		r = g_host->read(g_host->ctx, &s);
+	}
+	CHECK(r == 1, "the panel got no state");
+	if (r == 1)
+		g_seen += texts_of(s) + "\n";
+	return s;
+}
+static bool wait_panel(const std::function<bool(const ntj_panel_state &)> &f, int ms)
+{
+	ntj_panel_state s;
+	const bool ok = wait_until([&] { return f(s = panel_read_now()); }, ms);
+	if (!ok)
+		std::printf("    the panel shows:\n%s\n", texts_of(s).c_str());
+	return ok;
+}
+static bool has(const char *text, const char *part) { return std::strstr(text, part) != nullptr; }
+
+// read() while another thread holds a lock: it has to come back at once, without a state.
+static void read_while_locked(void (*lock)(int, int), int which, const char *name)
+{
+	lock(which, 1);
+	std::atomic<bool> done{false};
+	std::atomic<int> got{-1};
+	std::atomic<long> us{0};
+	std::thread other([&] {
+		ntj_panel_state s = {};
+		s.size = sizeof(s);
+		const auto t0 = std::chrono::steady_clock::now();
+		got = g_host->read(g_host->ctx, &s);
+		us = (long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+		done = true;
+	});
+	const bool came_back = wait_until([&] { return done.load(); }, 2000);
+	lock(which, 0);
+	other.join();
+	CHECK(came_back, "read() waits for %s", name);
+	CHECK(got == 0, "read() gave %d with %s held", got.load(), name);
+	CHECK(us < 5000, "read() took %ld us with %s held", us.load(), name);
+}
+
+static void test_panel(const std::string &plugin)
+{
+	void *handle = dlopen(plugin.c_str(), RTLD_LAZY | RTLD_NOLOAD);
+	auto lock = handle ? (void (*)(int, int))dlsym(handle, "ntj_capture_test_lock") : nullptr;
+	CHECK(lock != nullptr, "no lock hook in the plugin");
+	if (!lock || !g_host || !g_host->read)
+		return;
+
+	step("the panel is in the Docks menu");
+	char dock[128] = "";
+	CHECK(fake_dock_count() == 1);
+	fake_dock(0, dock, sizeof(dock));
+	CHECK(std::string(dock) == "ntj-obs-capture-panel|NTJ ISO recorder", "dock '%s'", dock);
+	CHECK(g_dock_calls == "create add_dock ", "calls '%s'", g_dock_calls.c_str());
+	CHECK(log_has("side panel added"));
+
+	step("nothing records");
+	ntj_panel_state s = panel_read_now();
+	CHECK(std::string(s.headline) == "Not recording" && s.level == NTJ_NEUTRAL, "%s", texts_of(s).c_str());
+	CHECK(s.can_start == 1 && s.can_stop == 0 && s.row_count == 0);
+	CHECK(std::string(s.note) == "Disk time is shown while recording" && !s.warning[0], "%s", texts_of(s).c_str());
+
+	step("settings and start from the panel: nothing ticked, then a folder that cannot be written");
+	const int opened = fake_properties_opened();
+	g_host->open_settings(g_host->ctx);
+	CHECK(fake_properties_opened() == opened + 1);
+	configure({});
+	g_host->start(g_host->ctx);
+	s = panel_read_now();
+	CHECK(s.level == NTJ_BAD && has(s.warning, "No source or scene is ticked"), "%s", texts_of(s).c_str());
+	CHECK(s.can_start == 1 && s.can_stop == 0);
+
+	obs_source_t *cam = make_cam("Panel cam", 640, 360, 30, 1);
+	obs_source_t *gfx = make_gfx("Panel screen", 320, 180, 0xFF0000FF, 440);
+	configure({{cam, false}, {gfx, true}});
+	std::ofstream(g_work + "/panel-afile") << "x";
+	const std::string profile = g_work + "/panel-profile", ini = g_work + "/panel-basic.ini";
+	fake_set_profile(profile.c_str(), ini.c_str(), "Simple", (g_work + "/panel-afile/sub").c_str(), "");
+	g_host->start(g_host->ctx);
+	CHECK(wait_panel([](const ntj_panel_state &n) { return has(n.warning, "Cannot create the folder (hidden)") && n.can_start; },
+			 10000));
+	fake_set_profile(profile.c_str(), ini.c_str(), "Simple", g_base.c_str(), "");
+
+	step("start from the panel: what each camera does, and the disk time");
+	g_host->start(g_host->ctx);
+	CHECK(wait_panel(
+		[](const ntj_panel_state &n) {
+			return std::string(n.headline) == "RECORDING" && n.row_count == 2 && has(n.rows[0].state, "Recording") &&
+			       has(n.rows[1].state, "Recording");
+		},
+		20000));
+	s = panel_read_now();
+	CHECK(s.can_start == 0 && s.can_stop == 1);
+	CHECK(std::string(s.rows[0].name) == "Panel cam" && std::string(s.rows[1].name) == "Panel screen", "%s", texts_of(s).c_str());
+	CHECK(has(s.summary, "Time 0:00:") && has(s.summary, "2 of 2 files"), "%s", s.summary);
+	CHECK(wait_panel([](const ntj_panel_state &n) { return has(n.rows[0].detail, "obs_x264") && has(n.rows[0].detail, "lost "); },
+			 10000));
+	// as the panel: one look a second
+	bool told = false;
+	for (int i = 0; i < 25 && !told; i++) {
+		sleep_s(1);
+		s = panel_read_now();
+		told = has(s.note, "Disk time left: "); // how much depends on the disk of the test machine
+	}
+	CHECK(told, "%s", texts_of(s).c_str());
+
+	step("reading never waits for a lock");
+	read_while_locked(lock, 0, "the lock of the sessions");
+	read_while_locked(lock, 1, "the lock of the running session");
+
+	step("stop from the panel");
+	g_host->stop(g_host->ctx);
+	s = panel_read_now();
+	CHECK(s.can_stop == 0 && s.can_start == 1, "%s", texts_of(s).c_str());
+	CHECK(wait_panel(
+		[](const ntj_panel_state &n) { return std::string(n.headline) == "Not recording" && n.row_count == 0; }, 20000));
+	CHECK(wait_until(idle, 15000));
+	const std::string dir = newest_session();
+	CHECK(num(verify(dir + "/Panel cam.mp4"), "opens") == 1 && num(verify(dir + "/Panel screen.mp4"), "opens") == 1);
+
+	step("no folder and no path in anything that the panel was given");
+	for (const std::string &secret : {g_work, g_base, dir, std::string("panel-afile")})
+		CHECK(!secret.empty() && g_seen.find(secret) == std::string::npos, "'%s' is in:\n%s", secret.c_str(), g_seen.c_str());
+
+	step("OBS exits while files record: the panel goes first");
+	sleep_s(1.1); // another folder name
+	g_host->start(g_host->ctx);
+	CHECK(wait_recording(2), "status:\n%s", status().c_str());
+	fake_fire_event(OBS_FRONTEND_EVENT_EXIT);
+	fake_exited();
+	CHECK(g_dock_calls == "create add_dock detach remove_dock ", "calls '%s'", g_dock_calls.c_str());
+	CHECK(g_status_at_detach.rfind("Recording into", 0) == 0, "at the detach: %s", g_status_at_detach.c_str());
+	CHECK(fake_dock_count() == 0 && fake_dock_errors() == 0);
+	CHECK(idle());
+	obs_source_release(cam);
+	obs_source_remove(gfx);
+	obs_source_release(gfx);
+	configure({});
+}
+
+// A copy of the plugin with the stand-in for the panel next to it, in a process of its own. `mode`: "--panel", or a panel
+// that does not fit ("--panel-bad"), or an id that is taken ("--panel-used").
+static int panel_main(const std::string &mode, const char *plugin, const char *data)
+{
+	const char *stub = std::getenv("NTJ_STUB_PANEL");
+	const std::string dir = g_work + "/with-panel", copy = dir + "/ntj-obs-capture.so", panel = dir + "/ntj-obs-capture-panel.so";
+	std::error_code ec;
+	fs::create_directories(dir, ec);
+	if (!stub || !fs::copy_file(plugin, copy, ec) || !fs::copy_file(stub, panel, ec)) {
+		std::printf("FAIL: NTJ_STUB_PANEL\n");
+		return 1;
+	}
+	void *lib = dlopen(panel.c_str(), RTLD_NOW);
+	if (!lib) {
+		std::printf("FAIL: the stand-in panel does not load\n");
+		return 1;
+	}
+	((void (*)(void (*)(const char *)))dlsym(lib, "stub_set_log"))(dock_call);
+	g_host = ((const ntj_panel_host *(*)(void))dlsym(lib, "stub_host"))();
+	fake_set_dock_log(dock_call);
+	if (mode == "--panel-bad")
+		setenv("NTJ_STUB_ABI", "99", 1);
+	if (mode == "--panel-used")
+		fake_use_dock_id("ntj-obs-capture-panel");
+
+	if (!init_env(copy.c_str(), data, 1280, 720, 30, "panel"))
+		return 1;
+	obs_post_load_modules();
+	fake_fire_event(OBS_FRONTEND_EVENT_FINISHED_LOADING);
+
+	if (mode == "--panel") {
+		test_panel(copy);
+	} else {
+		step("a panel that does not fit, or an id that is taken: the plugin works without the panel");
+		CHECK(fake_dock_count() == 0);
+		CHECK(log_has("side panel not loaded"));
+		CHECK(g_dock_calls == (mode == "--panel-used" ? "create detach " : ""), "calls '%s'", g_dock_calls.c_str());
+		CHECK(idle(), "status '%s'", status().c_str());
+		fake_fire_event(OBS_FRONTEND_EVENT_EXIT);
+		fake_exited();
+		CHECK(fake_dock_errors() == 0 && g_dock_calls.find("remove_dock") == std::string::npos);
+	}
+	std::printf("%d checks passed, %d failed\n", g_pass, g_fail);
+	std::fflush(stdout);
+	_exit(g_fail ? 1 : 0);
+}
+
 // ------------------------------------------------------------------------------------- main
 
 static void on_crash(int sig)
@@ -3001,7 +3229,9 @@ int main(int argc, char **argv)
 	bool abandon = argc > 1 && std::strcmp(argv[1], "--abandon") == 0;
 	bool loss = argc > 1 && std::strcmp(argv[1], "--loss") == 0;
 	bool table = argc > 1 && std::strcmp(argv[1], "--cpu") == 0; // only the CPU table, to repeat it on a quiet machine
-	int a = child || canvas_cpu || abandon || loss || table ? 2 : 1;
+	const std::string first = argc > 1 ? argv[1] : "";
+	bool panel = first == "--panel" || first == "--panel-bad" || first == "--panel-used";
+	int a = child || canvas_cpu || abandon || loss || table || panel ? 2 : 1;
 	if (argc < a + 4) {
 		std::printf("usage: headless_test <plugin.so> <plugin data dir> <work dir> <verify_media.py>\n");
 		return 2;
@@ -3018,6 +3248,8 @@ int main(int argc, char **argv)
 		return abandon_main(plugin, data);
 	if (loss)
 		return loss_main(plugin, data);
+	if (panel)
+		return panel_main(first, plugin, data);
 
 	step("start libobs at 1920x1080, 60 fps, load the plugin");
 	if (!init_env(plugin, data, 1920, 1080, 60, "main"))
@@ -3068,7 +3300,8 @@ int main(int argc, char **argv)
 	scenario_recreated_source();
 	scenario_collection_change_restarts();
 	scenario_collection_change_by_hand();
-	scenario_doctor();
+	scenario_doctor(); // calls obs_module_post_load: there is no panel file next to the plugin
+	CHECK(fake_dock_count() == 0 && log_has("side panel not installed"), "a dock without a panel file");
 	scenario_dead_camera();
 	scenario_start_times();
 	report_survivors("after the new scenarios");

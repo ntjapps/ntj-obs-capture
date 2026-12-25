@@ -5,7 +5,11 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "dock/panel_text.hpp"
+
 namespace ntjc {
+
+static_assert(kMaxItems == NTJ_PANEL_ROWS, "one row of the side panel for each file");
 
 static bool reserved_name(const std::string &stem)
 {
@@ -564,6 +568,203 @@ std::string missing_message(const std::vector<std::string> &names)
 	       " ticked in the NTJ Capture settings but not in this scene collection any more. " +
 	       (names.size() == 1 ? "It is" : "They are") + " not recorded. Untick " + (names.size() == 1 ? "it" : "them") +
 	       " in the settings.";
+}
+
+double DiskTime::update(uint64_t session, double seconds, uint64_t bytes, int64_t free_bytes)
+{
+	if (session != session_ ||
+	    (!samples_.empty() && (seconds < samples_.back().first || bytes < samples_.back().second))) {
+		samples_.clear();
+		session_ = session;
+	}
+	samples_.push_back({seconds, bytes});
+	// The oldest one kept is the last that is a minute old or more: after a panel that nobody saw, the whole time counts.
+	while (samples_.size() > 1 && samples_[1].first <= seconds - 60)
+		samples_.pop_front();
+	const double span = seconds - samples_.front().first;
+	if (free_bytes < 0 || span < 10 || bytes == samples_.front().second)
+		return -1;
+	const double rate = (double)(bytes - samples_.front().second) / span;
+	return (uint64_t)free_bytes <= kDiskReserve ? 0 : (double)((uint64_t)free_bytes - kDiskReserve) / rate;
+}
+
+// "1:02:03"
+static std::string clock_time(double seconds)
+{
+	const long long t = seconds > 0 ? (long long)seconds : 0;
+	char buf[32];
+	std::snprintf(buf, sizeof(buf), "%lld:%02d:%02d", t / 3600, (int)(t / 60 % 60), (int)(t % 60));
+	return buf;
+}
+
+static std::string rough_time(double seconds)
+{
+	const long long min = (long long)(seconds / 60);
+	if (min < 1)
+		return "less than 1 min";
+	if (min >= 48 * 60)
+		return "more than 48 h";
+	if (min < 60)
+		return std::to_string(min) + " min";
+	return std::to_string(min / 60) + " h " + std::to_string(min % 60) + " min";
+}
+
+ntj_panel_state panel_state(const PanelFacts &f, DiskTime &disk)
+{
+	using ntj::dock::hide_private;
+	using ntj::dock::put;
+
+	ntj_panel_state out = {};
+	out.size = sizeof(out);
+	out.can_start = !f.active;
+	out.can_stop = f.active;
+
+	size_t recording = 0, waiting = 0, lost_files = 0;
+	std::string no_picture;
+	bool slow = false, cannot_convert = false, row_trouble = false;
+	uint64_t bytes = 0;
+	for (size_t i = 0; i < f.items.size() && i < NTJ_PANEL_ROWS; i++) {
+		const PanelItem &it = f.items[i];
+		ntj_panel_row &row = out.rows[out.row_count++];
+		char pct[16];
+		std::snprintf(pct, sizeof(pct), "%.0f", it.percent);
+		bytes += it.bytes;
+		std::string state, reason;
+		row.level = NTJ_NEUTRAL;
+		switch (it.state) {
+		case ItemState::Waiting:
+			waiting++;
+			state = f.active ? "Waiting for a picture" : "Stopping";
+			row.level = NTJ_BUSY;
+			break;
+		case ItemState::Recording:
+			recording++;
+			if (!f.active) {
+				state = "Finishing";
+				row.level = NTJ_BUSY;
+			} else if (it.silent) {
+				state = "NO PICTURE since " + it.silent_since;
+				row.level = NTJ_BAD;
+				no_picture += (no_picture.empty() ? "" : ", ") + it.name;
+			} else if (it.losing) {
+				state = std::string("PICTURES ARE LOST ") + pct + "%";
+				row.level = NTJ_BAD;
+				(it.cannot_convert ? cannot_convert : slow) = true;
+			} else if (it.ever_lost) {
+				state = "Recording, pictures were lost";
+				row.level = NTJ_WARN;
+			} else {
+				state = "Recording";
+				row.level = NTJ_GOOD;
+			}
+			break;
+		case ItemState::Ended:
+		case ItemState::Failed:
+			if (it.state == ItemState::Ended && (it.reason.empty() || it.reason == "stopped")) {
+				state = it.ever_lost ? "Stopped, pictures were lost" : "Stopped";
+				row.level = it.ever_lost ? NTJ_WARN : NTJ_NEUTRAL;
+			} else {
+				state = it.state == ItemState::Failed ? "Failed" : "Ended early";
+				row.level = NTJ_BAD;
+				reason = it.reason;
+				lost_files++;
+			}
+			break;
+		}
+		row_trouble = row_trouble || row.level == NTJ_WARN || row.level == NTJ_BAD;
+		std::string detail = reason;
+		auto add = [&](const std::string &text) { detail += (detail.empty() ? "" : ", ") + text; };
+		if (it.slots)
+			add("lost " + std::to_string(it.lost) + " of " + std::to_string(it.slots) + " pictures");
+		if (it.state == ItemState::Recording && !it.encoder.empty())
+			add(it.encoder);
+		if (it.bytes)
+			add(format_bytes(it.bytes));
+		put(row.name, hide_private(it.name));
+		put(row.state, state);
+		put(row.detail, hide_private(detail));
+	}
+
+	std::string headline = "Not recording", summary, warning;
+	std::string note = "Disk time is shown while recording";
+	int level = NTJ_NEUTRAL;
+	auto warn = [&](const std::string &text) { warning += (warning.empty() ? "" : "\n") + text; };
+	const std::string still = "The files of the last recording are still being finished";
+	const std::string stuck = "A file is not finished: the disk does not answer. Leave OBS open and the disk connected.";
+
+	if (f.active) {
+		double left = -1;
+		if (!f.preparing && recording) {
+			left = disk.update(f.session, f.seconds, bytes, f.free_bytes);
+			summary = "Time " + clock_time(f.seconds) + ", " + std::to_string(recording) + " of " +
+				  std::to_string(f.items.size()) + " files, " + format_bytes(bytes);
+		}
+		if (left >= 0 && left < kDiskWarnSeconds)
+			warn("The disk is nearly full: " + rough_time(left) + " of recording left");
+		if (!no_picture.empty())
+			warn("NO PICTURE from " + no_picture);
+		if (slow)
+			warn(std::string("PICTURES ARE LOST: ") + loss_cause(false));
+		if (cannot_convert)
+			warn(std::string("PICTURES ARE LOST: ") + loss_cause(true));
+		if (lost_files)
+			warn(std::to_string(lost_files) + " of " + std::to_string(f.items.size()) + " files are not being recorded");
+
+		if (f.preparing) {
+			headline = "Starting";
+			level = NTJ_BUSY;
+		} else if (recording) {
+			headline = "RECORDING";
+			level = row_trouble || !f.note.empty() ? NTJ_WARN : NTJ_GOOD;
+		} else if (waiting) {
+			headline = "Waiting for a picture";
+			level = lost_files ? NTJ_WARN : NTJ_BUSY;
+		} else {
+			level = NTJ_BAD;
+		}
+		if (left >= 0 && left < kDiskBadSeconds)
+			level = NTJ_BAD;
+
+		if (f.free_bytes < 0) {
+			note = "Disk time: not known yet";
+		} else {
+			// "about" only for a figure: not before "less than 1 min" or "more than 48 h"
+			const char *about = left >= 60 && left < 48 * 3600 ? "about " : "";
+			note = (left < 0 ? std::string("Disk time: measuring") : "Disk time left: " + (about + rough_time(left))) +
+			       " (" + format_bytes((uint64_t)f.free_bytes) + " free)";
+		}
+		if (f.finishing) {
+			summary += (summary.empty() ? "" : "\n") + still;
+			if (f.stuck) {
+				warn(stuck);
+				level = NTJ_BAD;
+			}
+		}
+	} else if (f.finishing) {
+		headline = "Finishing the files";
+		level = f.stuck ? NTJ_BAD : NTJ_BUSY;
+		if (bytes)
+			summary = format_bytes(bytes) + " written";
+		if (f.stuck)
+			warn(stuck);
+	} else if (!f.message.empty()) {
+		level = NTJ_BAD;
+		warn(f.message);
+	}
+	if (f.save_failed) {
+		warn("The settings cannot be saved (is the disk full?)");
+		if (level != NTJ_BAD)
+			level = NTJ_WARN;
+	}
+	if (!f.note.empty() && (f.active || f.finishing))
+		warn(f.note);
+
+	out.level = level;
+	put(out.headline, headline);
+	put(out.summary, summary);
+	put(out.warning, hide_private(warning));
+	put(out.note, note);
+	return out;
 }
 
 } // namespace ntjc

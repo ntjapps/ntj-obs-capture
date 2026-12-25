@@ -1,0 +1,28 @@
+{
+  "name": "Untitled",
+  "current_scene": "Scene",
+  "current_program_scene": "Scene",
+  "scene_order": [{"name": "Scene"}],
+  "sources": [
+    {
+      "name": "Panel colour",
+      "uuid": "6f1c2a34-0d5b-4a7e-9c11-2b8f4e6a1d90",
+      "id": "color_source",
+      "versioned_id": "color_source_v3",
+      "settings": {"color": 4281571839, "width": 640, "height": 360}
+    },
+    {
+      "name": "Scene",
+      "uuid": "b3a9d7c2-5e14-4f68-8a0b-7c2d9e1f4a35",
+      "id": "scene",
+      "versioned_id": "scene",
+      "settings": {
+        "id_counter": 1,
+        "items": [
+          {"name": "Panel colour", "source_uuid": "6f1c2a34-0d5b-4a7e-9c11-2b8f4e6a1d90", "id": 1, "visible": true,
+           "pos": {"x": 0.0, "y": 0.0}, "scale": {"x": 1.0, "y": 1.0}, "align": 5}
+        ]
+      }
+    }
+  ]
+}

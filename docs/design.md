@@ -14,6 +14,8 @@ This is the reason why the plugin exists. A change that breaks one of these line
 | Sound | one audio_t of ours that holds OBS's main mix, one AAC encoder for each file (so that one file that never gets a picture cannot hold the others back; about 0.035 of a core for each file, which is part of the cost of a file, and not free; a source with own sound adds 0.02 to 0.06 of a core, measured on two PCs), plus one for each source that records its own sound |
 | While recording | one check each second (stream guard, lost pictures of each file) and one every 5 s (disk space), in one thread; nothing else |
 | A message waits for the end of a stream | one thread that looks every 2 s; none when nothing waits |
+| Side panel hidden or never opened | a widget in memory; no timer, nothing per frame |
+| Side panel visible | one read of the recorder's state a second: two locks taken with try_lock, no disk, nothing of OBS that could wait |
 | NTJ Doctor | nothing while its window is closed: two procedures and a private source are registered at load; the section is built only when the window opens or refreshes. A camera counts with its raw size (before its filters), a drawn source with its filters, as they are recorded |
 | Switching log (setting "Write a switching log", default on; `docs/switch-log.md`) | off: nothing, no signal handler, no thread, no memory. On: nothing for each picture, nothing on a timer of its own, no thread of its own; work only when the operator acts (a cut, a selection in Studio Mode, an item shown or hidden, a transition, OBS's recording or stream): one short lock on the thread that acts, and one walk of the scenes on air or selected on OBS's own destroy thread, coalesced when a script changes many things in a row. The files are written by the session's own thread, which already wakes once a second, never by OBS's window, video or audio thread; if the log cannot be written, one line in OBS's log and the files and the stream go on |
 
@@ -80,12 +82,22 @@ The canvas path holds its source as visible (`obs_source_inc_showing`) so that i
 
 ## Settings
 
-OBS plugins that draw their own windows need Qt built with Microsoft's compiler. This one needs none: the Tools menu entries come from OBS's C interface, and `obs_frontend_open_source_properties` shows the properties of a private source as the settings window. It lists the sources and scenes with a tick, "own sound", the choices, and the state of each file with its size and the free space.
+OBS plugins that draw their own windows need Qt built with Microsoft's compiler. The plugin DLL needs none: the Tools menu entries come from OBS's C interface, and `obs_frontend_open_source_properties` shows the properties of a private source as the settings window. It lists the sources and scenes with a tick, "own sound", the choices, and the state of each file with its size and the free space.
 
 - Tools menu: "NTJ Capture settings", "NTJ Capture start / stop". A hotkey for start and stop (saved with the scene collection).
 - "Start and stop with": OBS's recording (default), OBS's stream, or by hand.
 - Stored in the folder of the OBS profile (`ntj-capture.json`). Each profile gets a private source of its own (`Store` in `src/settings.cpp`), which only ever saves to the file of its profile: OBS's settings window is not modal, and Cancel in one that was opened before the profile changed puts the old profile's values back. Such a window says that it shows another profile. It does not write when its profile is in use again with a newer source, or was removed. A save that fails leaves the file and its `.bak` as they are, is shown in the status and logged, and is tried again with each change, with "Refresh this text", and when the profile changes or OBS closes. The ticks are kept by the id of the source together with its name and the scene collection. If a source was made again (same name, new id) the tick moves to it; a tick whose source is gone is shown as "(not found)" so that it can be unticked and is named in a message when a recording starts. "Size of the file" 0 gives the size of the source. A start with nothing ticked makes no folder and no message when OBS records (a message when started by hand).
 - At most 8 items.
+
+## The side panel
+
+- A second DLL, `<plugin>-panel.dll`, built with MSVC against the Qt that OBS is built with. The plugin (mingw-w64) loads it from its own folder and speaks to it through plain C: fixed-size structs, a version number, three exports (`src/dock/ntj_panel_api.h`). No C++ type, no exception and no memory to be freed crosses that line. Without the DLL, or with one that does not fit, the plugin works as before and says so in the log.
+- The dock is added with `obs_frontend_add_dock_by_id` (the id never changes, OBS stores the place under it) and removed first of all when OBS exits. The panel DLL is never unloaded.
+- The panel asks, the plugin never pushes. `session::panel_facts` takes the lock of the sessions and the lock of the recording with try_lock, so a start in progress cannot make the window wait; a read that fails is tried again. It joins no thread and asks the disk nothing: the free space is the figure that the recording's own thread noted.
+- The disk time is the free space above 2 GB divided by how fast all files grew in the last 10 to 60 seconds that the panel saw (`DiskTime` in `src/logic.cpp`).
+- Start, Stop and Settings are the calls of the Tools menu, the hotkey and the settings window.
+- Texts are cut to the fixed fields, and addresses and paths are taken out before they reach the panel.
+- `src/dock/` is shared with ntj-obs-vertical.
 
 ## When things change while recording
 

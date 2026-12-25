@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs inside the Windows build container.
-#   /src    the project (read only)
+#   /src    the project (read only); dist/panel/ holds the side panel, built on Windows by src/dock/panel/build-panel.ps1
 #   /cache  downloads, kept between runs
 #   /out    result
 # Downloads are untrusted: each is checked against a pinned SHA-256 and unpacked
@@ -123,9 +123,39 @@ done
 echo "exports ok"
 sha256sum "$dll"
 
+# The side panel is the only part that uses Qt and the only one that another compiler makes: Microsoft's, on Windows.
+panel=/out/windows/ntj-obs-capture/ntj-obs-capture-panel.dll
+built=/src/dist/panel/ntj-obs-capture-panel.dll
+panel_define=()
+if [ -f "$built" ]; then
+  cp "$built" "$panel"
+  echo "== imports and exports of $panel"
+  x86_64-w64-mingw32-objdump -p "$panel" > "$work/panel.txt"
+  grep 'DLL Name' "$work/panel.txt" | sort -u | tee "$work/panel-imports.txt"
+  # no debug runtime (MSVCP140D, VCRUNTIME140D, ucrtbased) and nothing of obs: the panel talks to the plugin only
+  allowed='^\s*DLL Name: (Qt6Core\.dll|Qt6Gui\.dll|Qt6Widgets\.dll|KERNEL32\.dll|USER32\.dll|MSVCP140(_[A-Z0-9_]+)?\.dll|VCRUNTIME140(_[0-9]+)?\.dll|api-ms-win-crt-[a-z0-9-]+\.dll)$'
+  if grep -i -v -E "$allowed" "$work/panel-imports.txt"; then
+    echo "FAIL: the panel imports something that is not Qt, the C++ runtime or Windows"
+    exit 1
+  fi
+  grep -q 'DLL Name: Qt6Widgets.dll' "$work/panel-imports.txt"
+  exports=$(awk '/Ordinal\/Name Pointer\] Table/ {t=1; next} t && /Ordinal +Hint +Name/ {next} t && /^[ \t]*\[/ {print $NF; next} {t=0}' "$work/panel.txt" |
+    LC_ALL=C sort | tr '\n' ' ')
+  [ "$exports" = "ntj_panel_abi ntj_panel_create ntj_panel_detach " ] || { echo "FAIL: the panel exports '$exports'"; exit 1; }
+  echo "panel ok"
+  sha256sum "$panel"
+  panel_define=(-DPANEL)
+elif [ "${NTJ_WITHOUT_PANEL:-}" = 1 ]; then
+  echo "== WITHOUT the side panel (NTJ_WITHOUT_PANEL=1): $built is not there, the installer has no panel"
+else
+  echo "FAIL: $built is not there. It is built on Windows (src/dock/panel/build-panel.ps1; the release workflow does it)."
+  echo "      For an installer without the side panel: NTJ_WITHOUT_PANEL=1 ./build.sh windows"
+  exit 1
+fi
+
 echo "== installer"
 version=$(sed -n 's/^project(ntj-obs-capture VERSION \([0-9.]*\).*/\1/p' /src/CMakeLists.txt)
-makensis -V2 -WX -DVERSION="$version" -DFILES=/out/windows/ntj-obs-capture \
+makensis -V2 -WX -DVERSION="$version" -DFILES=/out/windows/ntj-obs-capture "${panel_define[@]}" \
   -DOUTPUT="/out/ntj-obs-capture-$version-windows-x64-installer.exe" /src/installer/windows.nsi
 ls -l "$dll"
 rm -rf "$work"

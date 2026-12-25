@@ -431,6 +431,7 @@ public:
 	std::atomic<bool> finished{false};
 	std::atomic<int64_t> stop_at_ns{0};   // when the stop began, on the steady clock; 0 = not yet
 	std::thread thread;
+	uint64_t serial = 0; // tells one recording from the next (the side panel's estimate of the disk time)
 
 	static int64_t now_ns()
 	{
@@ -1712,6 +1713,7 @@ std::unique_ptr<Session> g_session;
 // Sessions that were stopped and are still finishing their files when the next one starts. Each ends on its own thread.
 std::vector<std::unique_ptr<Session>> g_old;
 std::string g_last_message;
+uint64_t g_serial = 0; // of the last session made
 // Sessions that stop_and_wait gave up on (OBS went on without them). Never freed: their threads may still run.
 std::vector<Session *> g_lost;
 
@@ -1796,6 +1798,7 @@ std::string start(const Config &config, const std::string &base_dir)
 		return err;
 	}
 	s->log_begin();
+	s->serial = ++g_serial;
 	if (g_session)
 		g_old.push_back(std::move(g_session));
 	Session *raw = s.get();
@@ -1950,6 +1953,72 @@ Health health()
 	return h;
 }
 
+bool panel_facts(PanelFacts &f)
+{
+	std::unique_lock<std::mutex> lk(g_mx, std::try_to_lock);
+	if (!lk.owns_lock())
+		return false;
+	// No reap_locked: it joins threads. A session that has finished is over, and its end message is the last one.
+	f = PanelFacts();
+	f.message = g_last_message;
+	f.stuck = g_given_up.load() > 0;
+	Session *shown = nullptr;
+	auto look = [&](Session &s) {
+		if (s.finished) { // only now may its end message be read
+			if (!s.end_message.empty())
+				f.message = s.end_message;
+			return;
+		}
+		shown = &s;
+		if (s.stopping()) {
+			f.finishing++;
+			f.stuck = f.stuck || stuck(s);
+		} else {
+			f.active = true;
+		}
+	};
+	for (Session *l : g_lost) // given up by stop_and_wait, and still not at their end
+		if (!l->finished) {
+			f.finishing++;
+			f.stuck = true;
+		}
+	for (auto &o : g_old)
+		look(*o);
+	if (g_session)
+		look(*g_session); // last: its files are the ones shown
+	if (!shown)
+		return true;
+	Session &s = *shown;
+	std::unique_lock<std::mutex> lk2(s.mx, std::try_to_lock);
+	if (!lk2.owns_lock())
+		return false;
+	f.session = s.serial;
+	f.seconds = std::chrono::duration<double>(Clock::now() - s.t_start).count();
+	f.free_bytes = s.free_bytes.load();
+	f.preparing = s.dir.empty();
+	f.note = s.note;
+	for (auto &it : s.items) {
+		PanelItem p;
+		p.name = it->name;
+		p.state = it->state;
+		p.reason = it->reason;
+		if (it->state == ItemState::Recording) // written before the state said so
+			p.encoder = it->encoder;
+		p.silent = it->silent;
+		if (p.silent)
+			p.silent_since = it->silent_since;
+		p.losing = it->loss.losing() && it->state == ItemState::Recording;
+		p.ever_lost = it->loss.ever();
+		p.cannot_convert = it->cannot_convert;
+		p.percent = it->loss.percent();
+		p.lost = it->loss.lost();
+		p.slots = it->loss.slots();
+		p.bytes = it->bytes;
+		f.items.push_back(std::move(p));
+	}
+	return true;
+}
+
 std::string last_message()
 {
 	std::lock_guard<std::mutex> lk(g_mx);
@@ -1998,3 +2067,27 @@ std::string status()
 
 } // namespace session
 } // namespace ntjc
+
+#ifndef _WIN32
+// Only for the tests: holds (on) or lets go of a lock of the recorder, to show that the side panel does not wait for it.
+// 0: the lock of the sessions (held by a start), 1: the lock of the running session.
+extern "C" __attribute__((visibility("default"))) void ntj_capture_test_lock(int which, int on)
+{
+	using namespace ntjc::session;
+	static Session *held = nullptr;
+	if (which == 0) {
+		if (on)
+			g_mx.lock();
+		else
+			g_mx.unlock();
+	} else if (on) {
+		std::lock_guard<std::mutex> lk(g_mx);
+		held = g_session.get();
+		if (held)
+			held->mx.lock();
+	} else if (held) {
+		held->mx.unlock();
+		held = nullptr;
+	}
+}
+#endif

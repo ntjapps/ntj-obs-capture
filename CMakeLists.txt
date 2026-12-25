@@ -42,7 +42,8 @@ if(WIN32)
   target_link_libraries(doctor_core PUBLIC advapi32)
 endif()
 
-add_library(ntj_capture_core STATIC src/logic.cpp src/pacing.cpp src/scale_kernels.cpp src/scale_packed.cpp src/doctor_section.cpp src/switch_log.cpp src/safe_file.cpp)
+add_library(ntj_capture_core STATIC src/logic.cpp src/pacing.cpp src/scale_kernels.cpp src/scale_packed.cpp src/doctor_section.cpp src/switch_log.cpp src/safe_file.cpp
+  src/dock/panel_text.cpp)
 target_include_directories(ntj_capture_core PUBLIC src)
 target_compile_options(ntj_capture_core PRIVATE -Wall -Wextra)
 target_link_libraries(ntj_capture_core PUBLIC Threads::Threads doctor_core)
@@ -57,6 +58,10 @@ if(NTJ_BUILD_TESTS)
   target_compile_options(packed_tests PRIVATE -Wall -Wextra)
   target_link_libraries(packed_tests PRIVATE ntj_capture_core)
   add_test(NAME packed_tests COMMAND packed_tests)
+  add_executable(panel_text_test src/dock/tests/panel_text_test.cpp)
+  target_compile_options(panel_text_test PRIVATE -Wall -Wextra)
+  target_link_libraries(panel_text_test PRIVATE ntj_capture_core)
+  add_test(NAME panel_text_test COMMAND panel_text_test)
   add_executable(switch_log_test tests/switch_log_test.cpp)
   target_compile_options(switch_log_test PRIVATE -Wall -Wextra)
   target_link_libraries(switch_log_test PRIVATE ntj_capture_core)
@@ -103,7 +108,8 @@ if(NTJ_BUILD_PLUGIN)
     src/own_sound.cpp
     src/frame_tap.cpp
     src/switch_log_obs.cpp
-    src/doctor_provider.cpp)
+    src/doctor_provider.cpp
+    src/dock/dock_host.cpp)
   set_target_properties(ntj-obs-capture PROPERTIES PREFIX "")
   target_include_directories(ntj-obs-capture PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
   target_compile_options(ntj-obs-capture PRIVATE -Wall -Wextra)
@@ -148,6 +154,11 @@ if(NTJ_BUILD_HEADLESS_TEST)
   target_include_directories(obs_bench PUBLIC tests)
   target_compile_options(obs_bench PRIVATE -Wall -Wextra)
   target_link_libraries(obs_bench PUBLIC obs_for_plugin ${X11_LIBRARY} Threads::Threads)
+
+  # the panel DLL without Qt, to try how the plugin loads it, calls it and lets it go
+  add_library(stub_panel MODULE src/dock/tests/stub_panel.cpp)
+  set_target_properties(stub_panel PROPERTIES PREFIX "")
+  target_compile_options(stub_panel PRIVATE -Wall -Wextra -fvisibility=hidden)
 
   add_executable(headless_test tests/headless_test.cpp tests/scaler_stub.cpp)
   target_compile_options(headless_test PRIVATE -Wall -Wextra)

@@ -4,7 +4,9 @@
 #
 #   ./build.sh            everything
 #   ./build.sh linux      Linux build, unit tests, integration test
-#   ./build.sh windows    Windows x64 DLL and installer; the installer is tried in Wine
+#   ./build.sh windows    Windows x64 DLL and installer; the installer is tried in Wine. The side panel is built on a
+#                         Windows machine (src/dock/panel/build-panel.ps1) and taken from dist/panel/;
+#                         NTJ_WITHOUT_PANEL=1 makes an installer without it
 #
 # Needs Docker and network access (Ubuntu packages, OBS release files from GitHub).
 set -euo pipefail
@@ -12,7 +14,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")" && pwd)
 what=${1:-all}
 base_image=ubuntu:26.04
-linux_image=ntj-obs-linux:1
+linux_image=ntj-obs-linux:2
 windows_image=ntj-obs-windows:1
 wine_image=ntj-obs-wine:1
 caps=(--memory=1500m --memory-swap=1500m --cpus="${NTJ_CPUS:-2}")
@@ -58,7 +60,7 @@ if [ "$what" = all ] || [ "$what" = windows ]; then
   prepare "$windows_image" prepare-windows.sh
   need_room
   rm -rf "$root/dist/windows" "$root"/dist/*-installer.exe
-  docker run --rm "${caps[@]}" \
+  docker run --rm "${caps[@]}" -e NTJ_WITHOUT_PANEL \
     -v "$root:/src:ro" -v "$root/.cache:/cache" -v "$root/dist:/out" \
     "$windows_image" bash /src/docker/build-windows.sh
   prepare "$wine_image" prepare-wine.sh

@@ -241,6 +241,14 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+## Qt (used by the side panel, not included)
+
+The side panel, `ntj-obs-capture-panel.dll`, uses the Qt 6 libraries of the user's own OBS Studio. It is built against Qt 6.11.1, from the package that OBS itself is built with (checked against a pinned SHA-256). Qt is under the LGPL version 3 or the GPL, <https://www.qt.io/licensing/>. No Qt library is in this repository or in the installer; the panel DLL contains only the inline code of the Qt headers that it uses.
+
+## Microsoft C++ runtime (used by the side panel, not included)
+
+The side panel is built with Microsoft's compiler and links its C and C++ runtime dynamically. The runtime is not in the installer; a PC with OBS Studio has it.
+
 ## Installer
 
 The Windows installer and the uninstaller are made with NSIS (Nullsoft Scriptable Install System), <https://nsis.sourceforge.io/>, and contain its installer program. NSIS is under the zlib/libpng licence. Its LZMA module, by Igor Pavlov, is under the Common Public License 1.0 with an exception that allows it in installers of any licence. The licence of NSIS: <https://nsis.sourceforge.io/License>

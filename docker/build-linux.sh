@@ -2,7 +2,8 @@
 # Runs inside the Linux container.
 #   /src   the project (read only)
 #   /out   result
-# Builds with -Wall -Wextra -Werror, runs the unit tests, then records with the plugin in a real libobs.
+# Builds with -Wall -Wextra -Werror, runs the unit tests and the tests of the side panel, then records with the plugin in a
+# real libobs, also with a stand-in for the side panel.
 set -euo pipefail
 
 work=$(mktemp -d /tmp/ntj-linux.XXXXXX)
@@ -15,11 +16,22 @@ cmake -S /src -B "$work/build" -G Ninja \
   -DNTJ_BUILD_HEADLESS_TEST=ON \
   -DCMAKE_INSTALL_PREFIX=/out/linux
 if [ -n "${NTJ_SKIP_TAP:-}" ]; then
-  cmake --build "$work/build" -j2 --target ntj-obs-capture unit_tests packed_tests switch_log_test headless_test fake_frontend switch_log_obs_test switch_log_e2e_test
+  cmake --build "$work/build" -j2 --target ntj-obs-capture unit_tests packed_tests panel_text_test switch_log_test stub_panel headless_test fake_frontend switch_log_obs_test switch_log_e2e_test
 else
   cmake --build "$work/build" -j2
 fi
 cmake --install "$work/build" --strip
+
+echo "== the side panel, built from the same sources with the Qt of this system, without a screen"
+cmake -S /src/src/dock/panel -B "$work/panel" -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_FLAGS="-Werror" \
+  -DNTJ_PANEL_NAME=ntj-obs-capture-panel \
+  -DNTJ_PANEL_TESTS=ON
+cmake --build "$work/panel" -j2
+timeout 120 "$work/panel/panel_text_test"
+rm -rf /out/panel-pictures-linux
+QT_QPA_PLATFORM=offscreen timeout 180 "$work/panel/panel_test" /out/panel-pictures-linux
 
 echo "== unit tests"
 timeout 120 "$work/build/unit_tests"
@@ -45,6 +57,13 @@ echo "== the switching log with the real plugin: cuts, Studio Mode, pictures of 
 mkdir "$work/e2e"
 timeout 290 xvfb-run -a -s "-screen 0 1280x720x24" "$work/build/switch_log_e2e_test" "$plugin" "$data" "$work/e2e" \
   /usr/lib/x86_64-linux-gnu/obs-plugins /usr/share/obs/obs-plugins /src/tools/switch_labels.py
+
+echo "== headless test: the plugin with a stand-in for the side panel"
+for mode in --panel --panel-bad --panel-used; do
+  mkdir "$work/run$mode"
+  NTJ_STUB_PANEL="$work/build/stub_panel.so" timeout 300 xvfb-run -a -s "-screen 0 1280x720x24" \
+    "$work/build/headless_test" "$mode" "$plugin" "$data" "$work/run$mode" /src/tests/verify_media.py
+done
 
 echo "== the plugin in a real libobs: recording, checks of the files, CPU table"
 mkdir "$work/run"

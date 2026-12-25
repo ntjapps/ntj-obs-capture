@@ -1,5 +1,6 @@
 ; Windows installer (NSIS). Built by docker/build-windows.sh:
-;   makensis -DVERSION=0.1.0 -DFILES=<folder with the plugin> -DOUTPUT=<installer.exe> windows.nsi
+;   makensis -DVERSION=0.1.0 -DFILES=<folder with the plugin> -DOUTPUT=<installer.exe> [-DPANEL] windows.nsi
+; -DPANEL: the folder also has the side panel, <plugin>-panel.dll
 ; Silent: installer.exe /S and "C:\ProgramData\obs-studio\plugins\ntj-obs-capture\uninstall.exe" /S
 
 Target amd64-unicode
@@ -33,7 +34,11 @@ VIAddVersionKey "LegalCopyright" "GPL-2.0-or-later"
 !define MUI_WELCOMEPAGE_TITLE "${NAME} ${VERSION}"
 !define MUI_WELCOMEPAGE_TEXT "This adds NTJ Capture to OBS Studio. It records the cameras, sources and scenes that you tick to files of their own, while OBS records (or streams, if you choose that in its settings). It is made to cost as little processor as possible.$\r$\n$\r$\nClose OBS Studio before you go on."
 !define MUI_FINISHPAGE_TITLE "Installed"
-!define MUI_FINISHPAGE_TEXT "Start OBS Studio and open Tools, NTJ Capture settings. Tick what to record. The files are written while OBS records, into the recording folder of OBS. If you only stream, set $\"Start and stop with$\" to $\"OBS stream$\"."
+!ifdef PANEL
+  !define MUI_FINISHPAGE_TEXT "Start OBS Studio and open Tools, NTJ Capture settings. Tick what to record. The files are written while OBS records, into the recording folder of OBS. If you only stream, set $\"Start and stop with$\" to $\"OBS stream$\".$\r$\n$\r$\nFor the side panel, tick NTJ ISO recorder in the Docks menu of OBS."
+!else
+  !define MUI_FINISHPAGE_TEXT "Start OBS Studio and open Tools, NTJ Capture settings. Tick what to record. The files are written while OBS records, into the recording folder of OBS. If you only stream, set $\"Start and stop with$\" to $\"OBS stream$\"."
+!endif
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -77,9 +82,15 @@ Function .onInit
 FunctionEnd
 
 Section
+  ; The plugin first: when OBS runs, this stops before anything has changed. The panel is deleted also when this
+  ; installer has none, so that no panel of an earlier one stays.
   !insertmacro DeletePlugin "$INSTDIR\${MODULE}.dll"
+  !insertmacro DeletePlugin "$INSTDIR\${MODULE}-panel.dll"
   SetOutPath "$INSTDIR"
   File "${FILES}/${MODULE}.dll"
+!ifdef PANEL
+  File "${FILES}/${MODULE}-panel.dll"
+!endif
   File "${FILES}/LICENSE"
   File "${FILES}/THIRD_PARTY_NOTICES.md"
   SetOutPath "$INSTDIR\data\locale"
@@ -108,6 +119,7 @@ FunctionEnd
 
 Section "Uninstall"
   !insertmacro DeletePlugin "$INSTDIR\${MODULE}.dll"
+  !insertmacro DeletePlugin "$INSTDIR\${MODULE}-panel.dll"
   Delete "$INSTDIR\data\locale\en-US.ini"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"

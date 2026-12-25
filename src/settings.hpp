@@ -18,5 +18,12 @@ void shutdown(); // stops a recording, removes everything
 Config current_config();
 std::string recording_folder();
 
+// What the Tools menu, the hotkey, the buttons of the settings window and the side panel call. OBS's window thread.
+void start_by_hand(); // does nothing while files are recorded
+void stop_by_hand();
+void open_window();
+// What the side panel shows. Never waits: false leaves the panel as it is. OBS's window thread.
+bool panel_read(ntj_panel_state &out);
+
 } // namespace settings
 } // namespace ntjc

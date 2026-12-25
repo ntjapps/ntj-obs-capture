@@ -1476,6 +1476,264 @@ static void doctor_section()
 	CHECK(estimate_file_kb_per_s(1280, 720, 30, 21, true) > a + 10);
 }
 
+// ---- the side panel
+
+static PanelItem panel_item(const char *name, ItemState state = ItemState::Recording)
+{
+	PanelItem it;
+	it.name = name;
+	it.state = state;
+	if (state == ItemState::Recording)
+		it.encoder = "obs_x264";
+	it.slots = 100;
+	it.bytes = 1024 * 1024;
+	return it;
+}
+static PanelFacts recording_facts()
+{
+	PanelFacts f;
+	f.active = true;
+	f.session = 1;
+	f.seconds = 3723;
+	f.free_bytes = 100LL * 1024 * 1024 * 1024;
+	f.items = {panel_item("Camera left"), panel_item("Camera right")};
+	return f;
+}
+static bool has(const char *text, const char *part) { return std::strstr(text, part) != nullptr; }
+static ntj_panel_state shown(const PanelFacts &f)
+{
+	DiskTime disk;
+	return panel_state(f, disk);
+}
+
+static void panel_idle()
+{
+	PanelFacts f;
+	ntj_panel_state s = shown(f);
+	CHECK_EQ(s.size, (uint32_t)sizeof(s));
+	CHECK_STR(s.headline, "Not recording");
+	CHECK_STR(s.note, "Disk time is shown while recording");
+	CHECK(s.level == NTJ_NEUTRAL && s.can_start == 1 && s.can_stop == 0 && s.row_count == 0);
+	CHECK(!s.warning[0] && !s.summary[0]);
+
+	// why the last recording did not start: in red, without the folder
+	f.message = "Cannot create the folder D:/John's videos/2026-12-27 09.55.12";
+	s = shown(f);
+	CHECK(s.level == NTJ_BAD && s.can_start == 1);
+	CHECK_STR(s.warning, "Cannot create the folder (hidden)");
+	f.message = "Cannot write in the folder //nas/video/2026-12-27 09.55.12";
+	CHECK_STR(shown(f).warning, "Cannot write in the folder (hidden)");
+
+	f.message.clear();
+	f.save_failed = true;
+	s = shown(f);
+	CHECK(s.level == NTJ_WARN && has(s.warning, "cannot be saved"));
+}
+
+static void panel_recording()
+{
+	PanelFacts f = recording_facts();
+	ntj_panel_state s = shown(f);
+	CHECK_STR(s.headline, "RECORDING");
+	CHECK(s.level == NTJ_GOOD && s.can_start == 0 && s.can_stop == 1 && s.row_count == 2);
+	CHECK_STR(s.summary, "Time 1:02:03, 2 of 2 files, 2.0 MB");
+	CHECK_STR(s.note, "Disk time: measuring (100.00 GB free)");
+	CHECK_STR(s.rows[0].name, "Camera left");
+	CHECK_STR(s.rows[0].state, "Recording");
+	CHECK_STR(s.rows[0].detail, "lost 0 of 100 pictures, obs_x264, 1.0 MB");
+	CHECK(s.rows[0].level == NTJ_GOOD && !s.warning[0]);
+
+	f.free_bytes = -1;
+	CHECK_STR(shown(f).note, "Disk time: not known yet");
+
+	f = recording_facts();
+	f.preparing = true;
+	s = shown(f);
+	CHECK_STR(s.headline, "Starting");
+	CHECK(s.level == NTJ_BUSY && s.can_stop == 1 && !s.summary[0]);
+
+	f = recording_facts();
+	for (PanelItem &it : f.items) {
+		it.state = ItemState::Waiting;
+		it.encoder.clear();
+		it.slots = it.bytes = 0;
+	}
+	s = shown(f);
+	CHECK_STR(s.headline, "Waiting for a picture");
+	CHECK(s.level == NTJ_BUSY && s.rows[0].level == NTJ_BUSY);
+	CHECK_STR(s.rows[0].state, "Waiting for a picture");
+	CHECK_STR(s.rows[0].detail, "");
+
+	// a note of the recording is something to look at
+	f = recording_facts();
+	f.note = "Not found in this scene collection: Old cam.";
+	s = shown(f);
+	CHECK(s.level == NTJ_WARN && has(s.warning, "Old cam"));
+}
+
+static void panel_trouble()
+{
+	PanelFacts f = recording_facts();
+	f.items[1].silent = true;
+	f.items[1].silent_since = "10:02:11";
+	ntj_panel_state s = shown(f);
+	CHECK_STR(s.headline, "RECORDING");
+	CHECK_STR(s.rows[1].state, "NO PICTURE since 10:02:11");
+	CHECK(s.rows[1].level == NTJ_BAD && s.level == NTJ_WARN);
+	CHECK_STR(s.warning, "NO PICTURE from Camera right");
+
+	f = recording_facts();
+	f.items[0].losing = f.items[0].ever_lost = true;
+	f.items[0].percent = 12.4;
+	f.items[0].lost = 12;
+	s = shown(f);
+	CHECK_STR(s.rows[0].state, "PICTURES ARE LOST 12%");
+	CHECK(s.rows[0].level == NTJ_BAD && s.level == NTJ_WARN && has(s.warning, "PICTURES ARE LOST: the processor is too slow"));
+	CHECK(has(s.rows[0].detail, "lost 12 of 100"));
+	f.items[0].cannot_convert = true;
+	s = shown(f);
+	CHECK(has(s.warning, "cannot convert") && !has(s.warning, "too slow"));
+
+	f.items[0].losing = false; // earlier, not now
+	s = shown(f);
+	CHECK_STR(s.rows[0].state, "Recording, pictures were lost");
+	CHECK(s.rows[0].level == NTJ_WARN && s.level == NTJ_WARN && !s.warning[0]);
+
+	f = recording_facts();
+	f.items[0].state = ItemState::Ended;
+	f.items[0].reason = "the source was deleted";
+	f.items[0].encoder.clear();
+	s = shown(f);
+	CHECK_STR(s.rows[0].state, "Ended early");
+	CHECK_STR(s.rows[0].detail, "the source was deleted, lost 0 of 100 pictures, 1.0 MB");
+	CHECK(s.rows[0].level == NTJ_BAD && s.level == NTJ_WARN);
+	CHECK_STR(s.warning, "1 of 2 files are not being recorded");
+	CHECK(has(s.summary, "1 of 2 files"));
+
+	// an error of OBS can name the file
+	f.items[1].state = ItemState::Failed;
+	f.items[1].reason = "the file did not start: cannot open 'C:/Users/x/Videos/day/Camera right.mp4'";
+	f.items[1].slots = f.items[1].bytes = 0;
+	s = shown(f);
+	CHECK_STR(s.headline, "Not recording");
+	CHECK(s.level == NTJ_BAD && has(s.warning, "2 of 2 files"));
+	CHECK_STR(s.rows[1].state, "Failed");
+	CHECK_STR(s.rows[1].detail, "the file did not start: cannot open '(hidden)'");
+
+	// a camera that is named after its address
+	f = recording_facts();
+	f.items[0].name = "rtsp://admin:pw@192.0.2.5/stream";
+	s = shown(f);
+	CHECK_STR(s.rows[0].name, "(hidden)");
+}
+
+static void panel_disk()
+{
+	PanelFacts f = recording_facts();
+	// 2 files of 1 MB, then 1 MB more in each second
+	auto at = [&](DiskTime &disk, double second, uint64_t mb, uint64_t free_mb_over_reserve) {
+		f.seconds = second;
+		f.items[0].bytes = mb * 1024 * 1024;
+		f.items[1].bytes = 0;
+		f.free_bytes = (int64_t)(kDiskReserve + free_mb_over_reserve * 1024 * 1024);
+		return panel_state(f, disk);
+	};
+	DiskTime disk;
+	at(disk, 0, 1, 7200);
+	ntj_panel_state s = at(disk, 9, 10, 7200);
+	CHECK(has(s.note, "measuring") && s.level == NTJ_GOOD);
+	s = at(disk, 10, 11, 7200); // 7200 MB at 1 MB/s
+	CHECK(has(s.note, "Disk time left: about 2 h 0 min (") && s.level == NTJ_GOOD && !s.warning[0]);
+	s = at(disk, 11, 12, 1700);
+	CHECK(s.level == NTJ_GOOD && has(s.note, "about 28 min"));
+	CHECK(has(s.warning, "The disk is nearly full: 28 min of recording left"));
+	s = at(disk, 12, 13, 500);
+	CHECK(s.level == NTJ_BAD && has(s.warning, "8 min of recording left"));
+	s = at(disk, 13, 14, 200000); // no "about" before a text that is no figure
+	CHECK(has(s.note, "Disk time left: more than 48 h (") && s.level == NTJ_GOOD && !s.warning[0]);
+	s = at(disk, 14, 15, 30);
+	CHECK(has(s.note, "Disk time left: less than 1 min (") && s.level == NTJ_BAD);
+}
+
+static void disk_time()
+{
+	const int64_t free = (int64_t)(kDiskReserve + 1000000);
+	DiskTime d;
+	CHECK(d.update(1, 0, 0, free) < 0);
+	CHECK(d.update(1, 5, 500, free) < 0);      // too short a time
+	CHECK_EQ(d.update(1, 10, 1000, free), 10000.0); // 100 bytes a second
+	// only the last minute counts: the files grow ten times as fast now
+	for (int t = 11; t <= 130; t++)
+		d.update(1, t, 1000 + (uint64_t)(t - 10) * 1000, free);
+	CHECK_EQ(d.update(1, 131, 122000, free), 1000.0);
+	CHECK(d.update(1, 132, 123000, -1) < 0);                           // the free space is not known
+	CHECK_EQ(d.update(1, 133, 124000, (int64_t)kDiskReserve), 0.0); // nothing left above the reserve
+	CHECK_EQ(d.update(1, 134, 125000, 0), 0.0);
+	// another recording, and a figure that went back, start again
+	CHECK(d.update(2, 200, 200000, free) < 0);
+	CHECK_EQ(d.update(2, 210, 201000, free), 10000.0);
+	CHECK(d.update(2, 220, 5, free) < 0);
+	// files that do not grow say nothing
+	DiskTime still;
+	still.update(1, 0, 700, free);
+	CHECK(still.update(1, 30, 700, free) < 0);
+	// a panel that nobody saw for ten minutes: the whole time counts, no new measuring
+	DiskTime hidden;
+	hidden.update(1, 0, 0, free);
+	CHECK_EQ(hidden.update(1, 600, 60000, free), 10000.0);
+}
+
+static void panel_finishing()
+{
+	PanelFacts f = recording_facts();
+	f.active = false;
+	f.finishing = 1;
+	for (PanelItem &it : f.items) {
+		it.state = ItemState::Ended;
+		it.reason = "stopped";
+		it.encoder.clear();
+	}
+	f.items[1].ever_lost = true;
+	ntj_panel_state s = shown(f);
+	CHECK_STR(s.headline, "Finishing the files");
+	CHECK(s.level == NTJ_BUSY && s.can_start == 1 && s.can_stop == 0 && !s.warning[0]);
+	CHECK_STR(s.summary, "2.0 MB written");
+	CHECK_STR(s.rows[0].state, "Stopped");
+	CHECK(s.rows[0].level == NTJ_NEUTRAL && s.rows[1].level == NTJ_WARN);
+	CHECK_STR(s.rows[1].state, "Stopped, pictures were lost");
+
+	f.stuck = true;
+	s = shown(f);
+	CHECK(s.level == NTJ_BAD && has(s.warning, "the disk does not answer"));
+
+	// a new recording next to files that are still being finished
+	f = recording_facts();
+	f.finishing = 1;
+	s = shown(f);
+	CHECK_STR(s.headline, "RECORDING");
+	CHECK(s.level == NTJ_GOOD && has(s.summary, "still being finished"));
+	f.stuck = true;
+	s = shown(f);
+	CHECK(s.level == NTJ_BAD && has(s.warning, "the disk does not answer"));
+}
+
+static void panel_limits()
+{
+	PanelFacts f = recording_facts();
+	f.items.clear();
+	for (int i = 0; i < 9; i++)
+		f.items.push_back(panel_item("Cam"));
+	f.items[0].name = std::string(126, 'a') + "\xC3\xA9\xC3\xA9"; // cut before the character, not inside it
+	f.message.assign(2000, 'x');
+	ntj_panel_state s = shown(f);
+	CHECK_EQ(s.row_count, (uint32_t)NTJ_PANEL_ROWS);
+	CHECK_STR(s.rows[0].name, std::string(126, 'a'));
+	f.active = false;
+	f.items.clear();
+	s = shown(f);
+	CHECK_EQ(std::strlen(s.warning), sizeof(s.warning) - 1);
+}
+
 int main()
 {
 	file_names();
@@ -1502,6 +1760,13 @@ int main()
 	doctor_section();
 	kernels();
 	sound_window();
+	panel_idle();
+	panel_recording();
+	panel_trouble();
+	panel_disk();
+	disk_time();
+	panel_finishing();
+	panel_limits();
 	std::printf("%d checks passed, %d failed\n", check::passes(), check::failures());
 	return check::failures() ? 1 : 0;
 }

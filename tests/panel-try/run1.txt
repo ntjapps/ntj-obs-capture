@@ -1,0 +1,17 @@
+# First start, dark theme: nothing is set up. See src/dock/try/obs_driver.cpp for the steps.
+dock
+show-dock
+wait 3000
+place
+expect badge Not recording
+expect note Disk time is shown while recording
+grab idle
+click settings
+wait 2000
+dialog settings-window
+click start
+wait 1500
+expect warning No source or scene is ticked
+expect badge Not recording
+grab refused
+close

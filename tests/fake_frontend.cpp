@@ -1,6 +1,7 @@
 // A small stand-in for libobs-frontend-api. Without OBS's window the real library returns nothing, so the headless
 // tests load this one in its place (same soname). It implements the functions that the plugin uses, keeps the
 // callbacks, and lets the test fire events, press menu items and read what the plugin registered.
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -40,6 +41,16 @@ bool g_studio = false;
 obs_source_t *g_preview = nullptr; // a reference that the test gave
 int g_transition_ms = 300;
 std::string g_last_recording;
+
+struct Dock {
+	std::string id, title;
+	void *widget;
+};
+std::vector<Dock> g_docks;
+std::string g_used_dock_id; // a dock that somebody else made
+bool g_exited = false;      // OBS has sent EXIT: its frontend answers no dock call any more
+int g_dock_errors = 0;
+void (*g_dock_log)(const char *) = nullptr;
 
 } // namespace
 
@@ -136,7 +147,70 @@ EXPORT void obs_frontend_open_source_properties(obs_source_t *source)
 	g_props_opened++;
 }
 
+EXPORT bool obs_frontend_add_dock_by_id(const char *id, const char *title, void *widget)
+{
+	if (g_exited)
+		g_dock_errors++;
+	if (g_exited || g_used_dock_id == id)
+		return false;
+	for (const Dock &d : g_docks)
+		if (d.id == id)
+			return false;
+	g_docks.push_back({id, title, widget});
+	if (g_dock_log)
+		g_dock_log("add_dock");
+	return true;
+}
+
+EXPORT void obs_frontend_remove_dock(const char *id)
+{
+	if (g_exited)
+		g_dock_errors++;
+	size_t i = 0;
+	while (i < g_docks.size() && g_docks[i].id != id)
+		i++;
+	if (i == g_docks.size())
+		g_dock_errors++;
+	else
+		g_docks.erase(g_docks.begin() + (long)i);
+	if (g_dock_log)
+		g_dock_log("remove_dock");
+}
+
 // ---- for the test
+
+EXPORT void fake_set_dock_log(void (*fn)(const char *))
+{
+	g_dock_log = fn;
+}
+
+EXPORT void fake_use_dock_id(const char *id)
+{
+	g_used_dock_id = id;
+}
+
+EXPORT int fake_dock_count(void)
+{
+	return (int)g_docks.size();
+}
+
+// "id|title" of a dock
+EXPORT void fake_dock(int index, char *text, int size)
+{
+	if (index >= 0 && index < (int)g_docks.size())
+		std::snprintf(text, (size_t)size, "%s|%s", g_docks[(size_t)index].id.c_str(), g_docks[(size_t)index].title.c_str());
+}
+
+EXPORT int fake_dock_errors(void)
+{
+	return g_dock_errors;
+}
+
+// OBS has sent EXIT and gone past it
+EXPORT void fake_exited(void)
+{
+	g_exited = true;
+}
 
 EXPORT void fake_set_profile(const char *profile_dir, const char *config_file, const char *mode, const char *simple_dir,
 			     const char *adv_dir)

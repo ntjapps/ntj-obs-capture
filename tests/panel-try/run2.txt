@@ -1,0 +1,30 @@
+# Second start, light theme, with one colour source that is ticked (profile/ and config/).
+wait 1000
+place
+expect badge Not recording
+grab restored
+click start
+wait 16000
+expect badge RECORDING
+expect summary 1 of 1 files
+expect rows Panel colour
+expect rows Recording
+expect note Disk time left:
+# neither the recording folder nor another path
+no-text runneradmin
+no-text Videos
+no-text :/
+grab recording
+# one press stops nothing
+click stop
+wait 300
+expect-button stop Press again to stop
+expect badge RECORDING
+grab press-again
+wait 600
+click stop
+wait 8000
+expect badge Not recording
+expect-button stop Stop
+grab stopped
+close
