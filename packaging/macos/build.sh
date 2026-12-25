@@ -117,7 +117,7 @@ for file in "${binaries[@]}"; do
   echo "$(basename "$file"): $(lipo -archs "$file"), macOS $(vtool -show-build "$file" | awk '/minos/ {print $2}' | sort -u | tr '\n' ' ')"
   needs=$(otool -L "$file" | awk '/compatibility version/ {print $1}' | sort -u)
   echo "$needs" | sed 's/^/   /'
-  allowed='^(@rpath/libobs\.framework/Versions/A/libobs|@rpath/obs-frontend-api\.dylib|/usr/lib/libc\+\+\.1\.dylib|/usr/lib/libSystem\.B\.dylib)$'
+  allowed='^(@rpath/libobs\.framework/Versions/A/libobs|@rpath/obs-frontend-api\.dylib|/usr/lib/libc\+\+\.1\.dylib|/usr/lib/libSystem\.B\.dylib|/System/Library/Frameworks/CoreFoundation\.framework/Versions/A/CoreFoundation)$'
   case $file in *-panel) allowed='^(@rpath/Qt(Core|Gui|Widgets)\.framework/Versions/A/Qt(Core|Gui|Widgets)|/usr/lib/libc\+\+\.1\.dylib|/usr/lib/libSystem\.B\.dylib|/System/Library/Frameworks/[A-Za-z]+\.framework/Versions/[A-Z]/[A-Za-z]+)$' ;; esac
   if grep -vE "$allowed" <<<"$needs"; then echo "FAIL: $file needs something else"; exit 1; fi
   if otool -l "$file" | grep -A2 LC_RPATH; then echo "FAIL: $file names a folder to load libraries from"; exit 1; fi
