@@ -111,6 +111,8 @@ Pacer::Slots Pacer::picture(uint64_t ts, uint64_t now)
 	Slots s;
 	s.count = (uint32_t)count;
 	s.timestamp_ns = slot_time(next_);
+	if (last_window_ >= 0 && p > last_window_ + (int64_t)unit_)
+		s.missed = (uint32_t)std::min<int64_t>((p - last_window_) / (int64_t)unit_ - 1, kMaxSlotsPerCall);
 	next_ += count;
 	last_window_ = p;
 	return s;
@@ -137,6 +139,53 @@ Pacer::Slots Pacer::repeat(uint64_t now)
 	s.timestamp_ns = slot_time(next_);
 	next_ += count;
 	return s;
+}
+
+void HandoverLoss::reset()
+{
+	have_ = have_taken_ = false;
+	cur_ = prev_ = 0;
+}
+
+void HandoverLoss::received(uint64_t ts, uint64_t lagged, uint32_t behind)
+{
+	if (have_ && (ts < ts_ || ts - ts_ > kMaxStepNs || lagged < lagged_)) // the clock of the camera, or OBS's counter, started again
+		reset();
+	if (!have_) {
+		have_ = true;
+		ts_ = bucket_ = ts;
+		lagged_ = lagged;
+		return;
+	}
+	const uint64_t step = ts - ts_;
+	if (!step) // the same picture again
+		return;
+	if (lagged == lagged_ && !behind && ts - bucket_ >= kSec) {
+		prev_ = cur_;
+		cur_ = 0;
+		bucket_ = ts;
+	}
+	if (!cur_ || step < cur_)
+		cur_ = step;
+	ts_ = ts;
+	lagged_ = lagged;
+}
+
+uint32_t HandoverLoss::taken(uint64_t ts, uint64_t lagged, uint32_t behind, uint32_t missed, uint32_t unit)
+{
+	uint64_t lost = 0;
+	const uint64_t usual = cur_ && prev_ ? std::min(cur_, prev_) : std::max(cur_, prev_);
+	const uint64_t late_frames = lagged >= taken_lagged_ ? lagged - taken_lagged_ + behind : 0;
+	if (have_taken_ && ts > taken_ts_ && late_frames && usual) {
+		const uint64_t came_not = (ts - taken_ts_ + usual / 2) / usual;
+		const uint64_t window = slot_ns_ * std::max<uint32_t>(unit, 1);
+		const uint64_t late = (late_frames * obs_frame_ns_ + window - 1) / window;
+		lost = std::min<uint64_t>({missed, came_not ? came_not - 1 : 0, late});
+	}
+	have_taken_ = true;
+	taken_ts_ = ts;
+	taken_lagged_ = lagged;
+	return (uint32_t)lost;
 }
 
 } // namespace ntjc

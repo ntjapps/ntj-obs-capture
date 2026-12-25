@@ -94,6 +94,22 @@ Size fit_size_any(uint32_t w, uint32_t h, uint32_t limit)
 	return s;
 }
 
+Size fit_inside(uint32_t w, uint32_t h, Size out)
+{
+	auto even = [](double v) { return std::max(2u, (uint32_t)v & ~1u); };
+	Size in = out;
+	if (!w || !h || !out.ok())
+		return in;
+	// Both sides of the file were rounded to even numbers, each by less than 2 pixels.
+	const bool wide = (uint64_t)w * out.h >= (uint64_t)h * out.w;
+	const double exact = wide ? (double)h * out.w / w : (double)w * out.h / h;
+	const double full = wide ? out.h : out.w, other = wide ? out.w : out.h;
+	if (full - exact <= 2.0 + 2.0 * full / other)
+		return in;
+	(wide ? in.h : in.w) = even(exact);
+	return in;
+}
+
 Size fit_size(uint32_t w, uint32_t h, uint32_t limit)
 {
 	const uint32_t min_side = 64, max_side = 8192;
@@ -318,6 +334,17 @@ std::string join_path(const std::string &dir, const std::string &name)
 	return (last == '/' || last == '\\') ? dir + name : dir + "/" + name;
 }
 
+uint32_t skipped_since(const SkippedOf &last, const SkippedOf &now)
+{
+	uint32_t sum = 0;
+	for (const auto &n : now) {
+		auto l = last.find(n.first);
+		if (l != last.end())
+			sum += n.second < l->second ? n.second : n.second - l->second;
+	}
+	return sum;
+}
+
 Guard::Load Guard::classify(uint32_t lagged_delta, uint32_t skipped_delta, double base_per_second, double fps) const
 {
 	const double lost = (double)lagged_delta + (double)skipped_delta;
@@ -455,35 +482,74 @@ std::string BoxQueue::drain()
 	return out;
 }
 
-LossMeter::Second LossMeter::update(uint64_t now_ns, uint64_t total, uint64_t skipped, uint64_t extra, double fps)
+void LossMeter::start_camera(uint64_t used, uint64_t lost)
+{
+	primed_ = true;
+	used_ = used;
+	lost_ = lost;
+}
+
+LossMeter::Second LossMeter::update_camera(uint64_t used, uint64_t lost, bool last)
+{
+	Second r;
+	if (!primed_ || used < used_ || lost < lost_) {
+		start_camera(used, lost);
+		return r;
+	}
+	if (used - used_ < (last ? 1 : kMinPictures)) // nothing is thrown away: the next look covers this time as well
+		return r;
+	r.valid = true;
+	r.due = used - used_;
+	// a picture that was needed just before this look can be lost just after it: the rest is reported with the next look
+	r.lost = std::min(lost - lost_, r.due);
+	used_ = used;
+	lost_ += r.lost;
+	return r;
+}
+
+void LossMeter::start_canvas(uint64_t now_ns, uint64_t total, uint64_t skipped, uint64_t late)
+{
+	primed_ = true;
+	t0_ = now_ns;
+	total0_ = total_ = total;
+	skipped0_ = skipped_ = skipped;
+	late0_ = late_ = late;
+	due_ = 0;
+	late_seen_ = counted_ = 0;
+}
+
+void LossMeter::start_at(uint64_t first_picture_ns)
+{
+	if (first_picture_ns > t0_)
+		t0_ = first_picture_ns;
+}
+
+LossMeter::Second LossMeter::update_canvas(uint64_t now_ns, uint64_t total, uint64_t skipped, uint64_t late, double fps, uint32_t divisor)
 {
 	Second r;
 	if (fps <= 0)
 		return r;
-	if (!primed_ || total < total_ || skipped < skipped_ || extra < extra_ || now_ns < t0_) {
-		primed_ = true;
-		t0_ = now_ns;
-		total0_ = total_ = total;
-		skipped_ = skipped;
-		extra_ = extra;
-		due_ = 0;
-		deficit_ = 0;
+	if (!primed_ || total < total_ || skipped < skipped_ || late < late_ || now_ns < t0_) {
+		start_canvas(now_ns, total, skipped, late);
 		return r;
 	}
-	const double due_total = (double)(now_ns - t0_) / 1e9 * fps;
-	const double done = (double)(total - total0_);
-	const double deficit = std::max(0.0, due_total - done - kSlackFrames);
-	const double growth = std::max(0.0, deficit - deficit_);
-	const uint64_t due_i = (uint64_t)(due_total + 0.5);
+	const double div = divisor ? divisor : 1;
+	const double due = (double)(now_ns - t0_) / 1e9 * fps; // in slots of the video_t
+	const double beyond_queue = std::max(0.0, due - (double)(total - total0_) - kQueueFrames) / div;
+	const double lag = (double)(late - late0_);
+	if (beyond_queue == 0)
+		late_seen_ = lag;
+	// The frames that OBS lagged are in the backlog too until the encoder has got through them, so of the two the larger one.
+	const double lost = (double)(skipped - skipped0_) / div + late_seen_ + std::max(lag - late_seen_, beyond_queue);
+	const uint64_t due_i = (uint64_t)(due / div + 0.5);
 	r.valid = true;
 	r.due = due_i > due_ ? due_i - due_ : 0;
-	const double lost_f = std::max((double)(skipped - skipped_), growth) + (double)(extra - extra_);
-	r.lost = std::min<uint64_t>((uint64_t)(lost_f + 0.5), r.due);
+	r.lost = std::min<uint64_t>((uint64_t)(std::max(0.0, lost - counted_) + 0.5), r.due);
+	counted_ = std::max(counted_, lost);
 	due_ = due_i;
-	deficit_ = deficit;
 	total_ = total;
 	skipped_ = skipped;
-	extra_ = extra;
+	late_ = late;
 	return r;
 }
 

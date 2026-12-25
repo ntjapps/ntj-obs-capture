@@ -27,6 +27,7 @@
 #include <util/platform.h>
 
 #include "../src/frame_tap.hpp"
+#include "../src/logic.hpp"
 #include "../src/pacing.hpp"
 #include "../src/scale_kernels.hpp"
 #include "check.hpp"
@@ -43,6 +44,10 @@ TapTiming tap_timing(const FrameTap &tap);
 } // namespace ntjc
 
 using ntjc::Pacer;
+
+extern std::atomic<bool> g_scaler_fails; // tests/scaler_stub.cpp
+extern std::atomic<int> g_scaler_failed;
+static std::atomic<int> g_convert_errors{0}; // lines of the log about pictures that cannot be converted
 
 static void step(const char *s)
 {
@@ -625,6 +630,8 @@ struct Cam {
 	std::atomic<int> luma{100};
 	std::atomic<bool> paused{false}, flip{false}, full_range{false}, keep_history{false};
 	std::atomic<int64_t> ts_shift{0}; // added to the timestamp
+	std::atomic<uint64_t> interval{0}; // ns between two pictures; 0 = from fps
+	std::atomic<uint32_t> burst{1};    // that many pictures are handed over at once, each with the time it was taken
 	std::atomic<uint32_t> counter{0};
 	std::atomic<bool> run{true};
 	std::atomic<uint32_t> config_gen{1};
@@ -639,12 +646,14 @@ struct Cam {
 		uint64_t next = os_gettime_ns();
 		while (run) {
 			uint32_t f = std::max<uint32_t>(fps, 1);
-			next += SEC / f;
+			const uint64_t step = interval ? interval.load() : SEC / f;
+			const uint32_t left = burst - 1 - counter % burst; // pictures of this burst that are still to come after this one
+			next += step;
 			uint64_t now = os_gettime_ns();
-			if (now > next + 100 * MS)
+			if (now > next + 100 * MS + left * step)
 				next = now;
 			else
-				os_sleepto_ns(next);
+				os_sleepto_ns(next + left * step);
 			if (!run)
 				break;
 			if (paused)
@@ -682,7 +691,7 @@ struct Cam {
 				fr.data[i] = r.data[i];
 				fr.linesize[i] = r.linesize[i];
 			}
-			fr.timestamp = (uint64_t)((int64_t)os_gettime_ns() + ts_shift.load());
+			fr.timestamp = (uint64_t)((int64_t)(burst > 1 ? next : os_gettime_ns()) + ts_shift.load());
 			obs_source_output_video(src, &fr);
 		}
 	}
@@ -828,6 +837,7 @@ struct Sink {
 	std::mutex mx;
 	std::vector<Rec> recs;
 	std::atomic<uint64_t> frames{0};
+	std::atomic<int> slow_ms{0};   // every picture takes this long, like an encoder that is too slow
 	uint32_t src_w = 0, src_h = 0; // size of the camera, for reading the counter
 	bool keep_planes = false;
 	std::map<int64_t, std::vector<uint8_t>> planes;
@@ -840,14 +850,9 @@ struct Sink {
 		uint32_t ow = info->width, oh = info->height;
 		uint32_t sw = src_w ? src_w : ow, sh = src_h ? src_h : oh;
 		// The same fit as the tap: the camera picture inside the output, centred.
-		uint32_t iw, ih;
-		if ((uint64_t)sw * oh >= (uint64_t)sh * ow) {
-			iw = ow;
-			ih = (uint32_t)((uint64_t)sh * ow / sw) & ~1u;
-		} else {
-			ih = oh;
-			iw = (uint32_t)((uint64_t)sw * oh / sh) & ~1u;
-		}
+		ntjc::Size file;
+		file.w = ow, file.h = oh;
+		const uint32_t iw = ntjc::fit_inside(sw, sh, file).w, ih = ntjc::fit_inside(sw, sh, file).h;
 		uint32_t x0 = ((ow - iw) / 2) & ~1u, y0 = ((oh - ih) / 2) & ~1u;
 		uint32_t B = block_of(sw, sh);
 		int64_t n = 0;
@@ -886,6 +891,8 @@ struct Sink {
 			}
 		}
 		frames++;
+		if (slow_ms)
+			std::this_thread::sleep_for(std::chrono::milliseconds(slow_ms.load()));
 	}
 	void attach(video_t *v, uint32_t sw, uint32_t sh)
 	{
@@ -924,6 +931,7 @@ struct Sink {
 std::mutex g_path_mx;
 std::vector<std::string> g_path_lines;
 log_handler_t g_prev_log = nullptr;
+std::atomic<int> g_block_worker_ms{0}; // the next of those lines takes this long to write
 void *g_prev_log_param = nullptr;
 
 void capture_path_log(int level, const char *fmt, va_list args, void *)
@@ -934,9 +942,13 @@ void capture_path_log(int level, const char *fmt, va_list args, void *)
 	std::vsnprintf(line, sizeof(line), fmt, copy);
 	va_end(copy);
 	if (std::strstr(line, "a camera picture of")) {
+		if (const int ms = g_block_worker_ms.exchange(0)) // this is the tap's worker thread: it is held up here
+			std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 		std::lock_guard<std::mutex> lk(g_path_mx);
 		g_path_lines.push_back(line);
 	}
+	if (std::strstr(line, "cannot convert"))
+		g_convert_errors++;
 	if (g_prev_log)
 		g_prev_log(level, fmt, args, g_prev_log_param);
 }
@@ -1126,6 +1138,205 @@ double fps_between(Sink &s, int ms)
 	return (double)(s.frames - a) * 1000.0 / ms;
 }
 
+// The figure of the lost pictures against the pictures themselves. Two taps sit on one camera: `ref` writes to a sink that is
+// always fast enough, `rig` to the one that the case slows down. What the first one shows and the second one does not is lost;
+// a picture that OBS itself never handed over is missing in both. The meter is fed as the session does it, every second.
+struct LossRig {
+	obs_source_t *cam;
+	std::unique_ptr<Rig> ref, rig;
+	ntjc::LossMeter meter;
+	ntjc::LossWatch watch;
+	size_t ref_mark = 0, rig_mark = 0;
+	uint64_t lost = 0, due = 0, video_skipped = 0;
+
+	LossRig(double fps, uint32_t burst, uint32_t w = 320, uint32_t h = 180)
+	{
+		cam = obs_source_create("ntj_tap_test_cam", "loss cam", nullptr, nullptr);
+		Cam *c = cam_of(cam);
+		c->w = w;
+		c->h = h;
+		c->interval = (uint64_t)(1e9 / fps);
+		c->burst = burst;
+		if (burst > 1)
+			obs_source_set_async_unbuffered(cam, false); // as OBS does by default: the pictures of a burst are played one by one
+		c->th = std::thread([c] { c->loop(); });
+		ref = make_rig(obs_source_get_ref(cam), ntjc::TapConfig(), w, h);
+		rig = make_rig(obs_source_get_ref(cam), ntjc::TapConfig(), w, h);
+		sleep_ms(1000);
+	}
+	~LossRig() { obs_source_release(cam); }
+	bool ok() const { return ref->tap && ref->tap->video() && rig->tap && rig->tap->video(); }
+	void look()
+	{
+		const ntjc::TapStats st = rig->tap->stats();
+		const ntjc::LossMeter::Second s = meter.update_camera(st.used, st.lost);
+		if (!s.valid)
+			return;
+		lost += s.lost;
+		due += s.due;
+		watch.update(s.lost, s.due);
+	}
+	void begin()
+	{
+		ref_mark = ref->sink.mark();
+		rig_mark = rig->sink.mark();
+		meter = ntjc::LossMeter();
+		watch = ntjc::LossWatch();
+		lost = due = 0;
+		video_skipped = video_output_get_skipped_frames(rig->tap->video());
+		look();
+	}
+	void run(int seconds)
+	{
+		for (int i = 0; i < seconds; i++) {
+			sleep_ms(1000);
+			look();
+		}
+	}
+	// Pictures of `ref` that `rig` does not show, and how many `ref` shows.
+	void truth(size_t &missing, size_t &shown)
+	{
+		const std::vector<Rec> a = ref->sink.since(ref_mark), b = rig->sink.since(rig_mark);
+		shown = unique_counters(a);
+		const size_t got = unique_counters(b); // not picture by picture: of a 60 fps camera the two may take the other halves
+		missing = shown > got ? shown - got : 0;
+	}
+	void judge(const char *what, size_t tolerance)
+	{
+		size_t missing = 0, shown = 0;
+		truth(missing, shown);
+		std::printf("    %s: %zu of %zu pictures are not in the output, the meter says %llu of %llu (the video_t skipped %llu slots)\n", what,
+			    missing, shown, (unsigned long long)lost, (unsigned long long)due,
+			    (unsigned long long)(video_output_get_skipped_frames(rig->tap->video()) - video_skipped));
+		CHECK(lost + tolerance >= missing && missing + tolerance >= lost);
+		CHECK(due + 4 >= shown && shown + 4 >= due);
+		CHECK_EQ(ref->tap->stats().lost, 0u);
+	}
+};
+
+void loss_tests()
+{
+	step("lost pictures: nothing is lost, and the meter says so, at every rate of the camera");
+	struct Rate {
+		const char *what;
+		double fps;
+		uint32_t burst;
+	};
+	for (const Rate &r : {Rate{"30 into 30", 30, 1}, Rate{"30.3 into 30", 30.3, 1}, Rate{"29.7 into 30", 29.7, 1}, Rate{"25 into 30", 25, 1},
+			      Rate{"60 into 30", 60, 1}, Rate{"bursts of 3 at 30", 30, 3}}) {
+		LossRig l(r.fps, r.burst);
+		CHECK(l.ok());
+		if (!l.ok())
+			continue;
+		fair([&] {
+			l.begin();
+			l.run(4);
+		});
+		l.judge(r.what, 2);
+		CHECK_EQ(l.lost, 0u);
+		CHECK(l.due >= 90); // OBS hands over fewer in a burst, never this few
+		CHECK(!l.watch.ever());
+	}
+
+	step("lost pictures: an encoder that is late for a moment loses nothing (the queue holds 6 pictures)");
+	{
+		LossRig l(30, 1);
+		CHECK(l.ok());
+		if (l.ok()) {
+			fair([&] {
+				l.begin();
+				for (int i = 0; i < 4; i++) {
+					sleep_ms(1000);
+					l.rig->sink.slow_ms = 150;
+					sleep_ms(120);
+					l.look(); // in the middle of it, when the backlog is there
+					l.rig->sink.slow_ms = 0;
+				}
+				sleep_ms(1000);
+				l.look();
+			});
+			l.judge("4 times late for 0.15 s", 1);
+			CHECK_EQ(l.lost, 0u);
+		}
+	}
+
+	step("lost pictures: an encoder that stands still for 2 s: what is lost is counted, once");
+	{
+		LossRig l(30, 1);
+		CHECK(l.ok());
+		if (l.ok()) {
+			l.begin();
+			l.rig->sink.slow_ms = 2000;
+			sleep_ms(100);
+			l.rig->sink.slow_ms = 0;
+			l.run(5);
+			l.judge("a stop of 2 s", 3);
+			CHECK(l.lost >= 45 && l.lost <= 65);
+		}
+	}
+
+	step("lost pictures: an encoder that is too slow all the time is found, at every rate of the camera");
+	for (const Rate &r : {Rate{"30 into 30, 45 ms a picture", 30, 1}, Rate{"60 into 30, 45 ms a picture", 60, 1}, Rate{"15 into 30, 45 ms a picture", 15, 1}}) {
+		LossRig l(r.fps, r.burst);
+		CHECK(l.ok());
+		if (!l.ok())
+			continue;
+		l.rig->sink.slow_ms = 45; // 22 a second where 30 are due
+		sleep_ms(1500);
+		l.begin();
+		l.run(8);
+		l.judge(r.what, (size_t)(l.due / 10 + 8)); // some pictures wait in the queue at the begin and at the end
+		CHECK(l.watch.losing());
+		CHECK(l.lost * 100 >= l.due * 15);
+		l.rig->sink.slow_ms = 0;
+	}
+
+	step("lost pictures: a camera that sends nothing loses nothing, also when its repeats find no room");
+	{
+		LossRig l(30, 1);
+		CHECK(l.ok());
+		if (l.ok()) {
+			cam_of(l.cam)->paused = true;
+			sleep_ms(300);
+			l.rig->sink.slow_ms = 100;
+			sleep_ms(300);
+			l.begin();
+			l.run(6);
+			const uint64_t skipped = video_output_get_skipped_frames(l.rig->tap->video()) - l.video_skipped;
+			const ntjc::TapStats st = l.rig->tap->stats();
+			std::printf("    the video_t skipped %llu slots, the tap lost %llu pictures\n", (unsigned long long)skipped, (unsigned long long)st.lost);
+			CHECK(skipped >= 20); // the case is there: repeats without room
+			CHECK_EQ(st.lost, 0u);
+			CHECK_EQ(l.lost, 0u);
+			l.rig->sink.slow_ms = 0;
+		}
+	}
+
+	step("lost pictures: the tap's own worker is held up: the pictures that are replaced are counted");
+	{
+		LossRig l(30, 1);
+		CHECK(l.ok());
+		if (l.ok()) {
+			l.begin();
+			g_block_worker_ms = 1000; // the first of the two workers that writes a line about the new size waits
+			Cam *c = cam_of(l.cam);
+			c->format = VIDEO_FORMAT_I420;
+			c->reconfigure();
+			l.run(4);
+			const ntjc::TapStats a = l.ref->tap->stats(), b = l.rig->tap->stats();
+			size_t missing = 0, shown = 0;
+			l.truth(missing, shown);
+			const size_t other = unique_counters(l.rig->sink.since(l.rig_mark));
+			std::printf("    held up for 1 s: replaced %llu and %llu, lost %llu and %llu; shown %zu and %zu\n", (unsigned long long)a.replaced,
+				    (unsigned long long)b.replaced, (unsigned long long)a.lost, (unsigned long long)b.lost, shown, other);
+			CHECK(a.lost + b.lost >= 24 && a.lost + b.lost <= 34);
+			CHECK_EQ(a.replaced + b.replaced, a.lost + b.lost);
+			const long diff = (long)shown - (long)other, want = (long)b.lost - (long)a.lost;
+			CHECK(std::labs(diff - want) <= 2);
+		}
+	}
+}
+
 int g_step_limit = 0, g_steps = 0;
 #define STEP(name)                                                                                    \
 	step(name);                                                                                   \
@@ -1134,6 +1345,7 @@ int g_step_limit = 0, g_steps = 0;
 
 void obs_tests(bool bench_mode);
 void scene_step();
+void scaler_failure_step();
 
 // What one picture costs without anything else running: the copy that filter_video makes, and the scaling.
 void scaler_bench()
@@ -1252,6 +1464,32 @@ int main(int argc, char **argv)
 			bench::stop_obs();
 			return check::failures() ? 1 : 0;
 		}
+	for (int i = 1; i < argc; i++)
+		if (!std::strcmp(argv[i], "--convert")) { // only the scaler that fails
+			bench::start_obs(1280, 720, 60);
+			register_test_types();
+			ntjc::FrameTap::register_filter();
+			capture_paths();
+			g_watch = std::make_unique<StallWatch>();
+			scaler_failure_step();
+			g_watch.reset();
+			bench::stop_obs();
+			std::printf("\n%d checks passed, %d failed\n", check::passes(), check::failures());
+			return check::failures() ? 1 : 0;
+		}
+	for (int i = 1; i < argc; i++)
+		if (!std::strcmp(argv[i], "--loss")) { // only the figure of the lost pictures
+			bench::start_obs(1280, 720, 60);
+			register_test_types();
+			ntjc::FrameTap::register_filter();
+			capture_paths();
+			g_watch = std::make_unique<StallWatch>();
+			loss_tests();
+			g_watch.reset();
+			bench::stop_obs();
+			std::printf("\n%d checks passed, %d failed\n", check::passes(), check::failures());
+			return check::failures() ? 1 : 0;
+		}
 	pacing_tests();
 	if (!only_pacing)
 		obs_tests(bench_mode);
@@ -1294,6 +1532,35 @@ void scene_step()
 	obs_scene_release(scene);
 }
 
+void scaler_failure_step()
+{
+	obs_source_t *cam = make_cam("cam scaler", 1600, 900, 30); // not 3:2, so it needs OBS's scaler
+	const size_t log0 = (size_t)g_convert_errors.load();
+	g_scaler_fails = true;
+	auto rig = make_rig(cam, ntjc::TapConfig(), 1600, 900);
+	CHECK(rig->tap != nullptr && rig->tap->video() != nullptr);
+	sleep_ms(1000);
+	{ // no picture yet to repeat: black (16 in a file of limited range), not what was in the memory
+		std::vector<Rec> r = rig->sink.since(0);
+		CHECK(!r.empty());
+		bool black = true;
+		for (const Rec &x : r)
+			black = black && x.luma_left == 16 && x.luma_bar == 16;
+		CHECK(black);
+	}
+	ntjc::TapStats st = rig->tap->stats();
+	std::printf("    from the start: %llu pictures needed, %llu lost, %llu not converted, asked %d times\n", (unsigned long long)st.used,
+		    (unsigned long long)st.lost, (unsigned long long)st.unconverted, g_scaler_failed.load());
+	CHECK(st.used >= 20 && st.unconverted >= 20 && st.lost >= st.unconverted && st.used - st.lost <= 2 && st.written == 0);
+	g_scaler_fails = false; // it works from now on
+	sleep_ms(1000);
+	const ntjc::TapStats ok = rig->tap->stats();
+	CHECK(ok.written >= 20);
+	sleep_ms(200);
+	CHECK_EQ(rig->tap->stats().unconverted, ok.unconverted);
+	CHECK_EQ((size_t)g_convert_errors.load() - log0, (size_t)1); // not 30 lines a second
+}
+
 void obs_tests(bool bench_mode)
 {
 	step("start OBS (1920x1080 at 60 fps, software OpenGL)");
@@ -1308,6 +1575,7 @@ void obs_tests(bool bench_mode)
 	capture_paths();
 	g_watch = std::make_unique<StallWatch>();
 	const uint64_t frame30 = 33333333;
+	loss_tests();
 
 	STEP("the filter is hidden from OBS's filter list");
 	{
@@ -1362,6 +1630,9 @@ void obs_tests(bool bench_mode)
 		tap_down(*rig);
 		CHECK_EQ(filters_of(cam), 0); // the destructor of the tap removed the filter
 	}
+
+	STEP("OBS's scaler cannot be made: the pictures are counted as lost, the file repeats the old one, and the log says it once");
+	scaler_failure_step();
 
 	STEP("a camera that is on the program (drawn) is tapped as well");
 	{
@@ -1747,6 +2018,9 @@ void obs_tests(bool bench_mode)
 			 {{"UYVY full range", VIDEO_FORMAT_UYVY, 1280, 720, true, 1280, 720, "4:2:2 converted"},
 			  {"UYVY limited range", VIDEO_FORMAT_UYVY, 1280, 720, false, 1280, 720, kSlow},
 			  {"BGRX", VIDEO_FORMAT_BGRX, 1280, 720, false, 1280, 720, ""}}},
+			// sizes whose shape does not come out even: the picture fills the file, no line of 2 black pixels
+			{"laptop screen", VIDEO_FORMAT_I420, 1280, 720, {{"UYVY 1366x768", VIDEO_FORMAT_UYVY, 1366, 768, false, 1280, 720, kSlow}}},
+			{"long phone", VIDEO_FORMAT_I420, 1280, 590, {{"UYVY 2340x1080", VIDEO_FORMAT_UYVY, 2340, 1080, false, 1280, 590, kSlow}}},
 		};
 		for (const Run &run : runs) {
 			const Stage &first = run.stages[0];
@@ -1837,6 +2111,8 @@ void obs_tests(bool bench_mode)
 						if (x < x0 || x >= x0 + st.iw || y < y0 || y >= y0 + st.ih)
 							black = black && at(x, y, 0) == (out_full ? 0 : 16) && at(x, y, 1) == 128 && at(x, y, 2) == 128;
 				CHECK(black);
+				// the edges of the picture hold the picture: the lowest line, and the first pixels of a line in the middle
+				CHECK(std::fabs(at(x0 + 6, y0 + st.ih - 1, 0) - want_y) <= 3 && std::fabs(at(x0, y0 + st.ih / 2, 0) - want_y) <= 3);
 				std::printf("    %-14s %-22s Y %d (%.1f) U %d (%.1f) V %d (%.1f), %zu frames\n", run.what, st.what,
 					    at(x0 + st.iw / 4, y0 + st.ih / 2, 0), want_y, at(x0 + st.iw / 4, y0 + st.ih / 2, 1), want_u,
 					    at(x0 + st.iw / 4, y0 + st.ih / 2, 2), want_v, recs.size());

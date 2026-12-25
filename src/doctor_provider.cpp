@@ -63,8 +63,10 @@ std::string doctor_section_json()
 		DoctorFile f;
 		f.name = obs_source_get_name(src);
 		f.canvas = obs_source_is_scene(src) || obs_source_is_group(src) || !FrameTap::can_tap(src);
-		f.src_w = obs_source_get_width(src);
-		f.src_h = obs_source_get_height(src);
+		// A camera file has the raw picture, so its size counts before the filters (a crop is not in the file). A drawn source
+		// or scene is recorded with its filters.
+		f.src_w = f.canvas ? obs_source_get_width(src) : obs_source_get_base_width(src);
+		f.src_h = f.canvas ? obs_source_get_height(src) : obs_source_get_base_height(src);
 		f.sound = d.sound && !f.canvas;
 		obs_source_release(src);
 		for (const FileHealth &h : now.files) {

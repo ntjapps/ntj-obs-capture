@@ -61,13 +61,27 @@ for f in $used; do
 done
 echo "obs-frontend-api.dll exports all of: $(echo $used)"
 grep -q '^video_output_open' "$work/implib/obs.def"
+# What the switching log (src/switch_log_obs.cpp) calls in libobs.
+for f in obs_get_signal_handler signal_handler_connect signal_handler_disconnect obs_get_output_source obs_transition_get_source \
+  obs_transition_get_active_source obs_transition_get_time obs_source_get_weak_source obs_weak_source_get_source \
+  obs_weak_source_release obs_weak_source_addref obs_weak_source_references_source obs_scene_from_source obs_group_from_source obs_scene_enum_items \
+  obs_sceneitem_visible obs_sceneitem_get_source obs_source_enabled obs_obj_is_private obs_get_source_by_name \
+  obs_source_enum_active_sources obs_queue_task obs_get_version_string; do
+  grep -q "^$f\$" "$work/implib/obs.def" || { echo "FAIL: obs.dll does not export $f"; exit 1; }
+done
 grep -q '^obs_output_begin_data_capture' "$work/implib/obs.def"
 
 echo "== no FILE* from obs.dll in the plugin's own C runtime"
 # os_fopen and friends run inside obs.dll (the new Windows C runtime); the plugin is linked to msvcrt.dll. A FILE* must
-# not cross. Use os_quick_write_utf8_file, or CreateFileW.
+# not cross. Use src/safe_file.hpp.
 if grep -n -E '\b(os_fopen|os_wfopen|os_fseeki64|os_ftelli64)\b' /src/src/*.cpp /src/src/*.hpp; then
   echo "FAIL: the source uses a FILE* from obs.dll"
+  exit 1
+fi
+# These two call a write a success although the disk is full (they ignore fflush and fclose), and then replace a good file by an
+# empty one.
+if grep -n -E '\b(obs_data_save_json[a-z_]*|os_quick_write_[a-z0-9_]+) *\(' /src/src/*.cpp /src/src/*.hpp; then
+  echo "FAIL: the source writes a file without knowing whether it worked; use src/safe_file.hpp"
   exit 1
 fi
 

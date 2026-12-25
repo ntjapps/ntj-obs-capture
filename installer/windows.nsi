@@ -31,9 +31,9 @@ VIAddVersionKey "LegalCopyright" "GPL-2.0-or-later"
 
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "${NAME} ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "This adds NTJ Capture to OBS Studio. It records the cameras, sources and scenes that you tick to files of their own, while OBS streams or records. It is made to cost as little processor as possible.$\r$\n$\r$\nClose OBS Studio before you go on."
+!define MUI_WELCOMEPAGE_TEXT "This adds NTJ Capture to OBS Studio. It records the cameras, sources and scenes that you tick to files of their own, while OBS records (or streams, if you choose that in its settings). It is made to cost as little processor as possible.$\r$\n$\r$\nClose OBS Studio before you go on."
 !define MUI_FINISHPAGE_TITLE "Installed"
-!define MUI_FINISHPAGE_TEXT "Start OBS Studio and open Tools, NTJ Capture settings. Tick what to record. The files are written when OBS records or streams, into the recording folder of OBS."
+!define MUI_FINISHPAGE_TEXT "Start OBS Studio and open Tools, NTJ Capture settings. Tick what to record. The files are written while OBS records, into the recording folder of OBS. If you only stream, set $\"Start and stop with$\" to $\"OBS stream$\"."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH

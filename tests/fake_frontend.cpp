@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <obs-frontend-api.h>
+#include <obs.h>
 #include <util/bmem.h>
 #include <util/config-file.h>
 
@@ -35,6 +36,10 @@ obs_source_t *g_props_source = nullptr;
 int g_props_opened = 0;
 bool g_streaming = false, g_recording = false;
 std::string g_collection = "Test collection";
+bool g_studio = false;
+obs_source_t *g_preview = nullptr; // a reference that the test gave
+int g_transition_ms = 300;
+std::string g_last_recording;
 
 } // namespace
 
@@ -103,6 +108,26 @@ EXPORT bool obs_frontend_recording_active(void)
 EXPORT char *obs_frontend_get_current_scene_collection(void)
 {
 	return bstrdup(g_collection.c_str());
+}
+
+EXPORT bool obs_frontend_preview_program_mode_active(void)
+{
+	return g_studio;
+}
+
+EXPORT obs_source_t *obs_frontend_get_current_preview_scene(void)
+{
+	return g_studio ? obs_source_get_ref(g_preview) : nullptr;
+}
+
+EXPORT int obs_frontend_get_transition_duration(void)
+{
+	return g_transition_ms;
+}
+
+EXPORT char *obs_frontend_get_last_recording(void)
+{
+	return bstrdup(g_last_recording.c_str());
 }
 
 EXPORT void obs_frontend_open_source_properties(obs_source_t *source)
@@ -187,8 +212,34 @@ EXPORT void fake_set_collection(const char *name)
 	g_collection = name;
 }
 
+EXPORT void fake_set_studio(bool on)
+{
+	g_studio = on;
+}
+
+// The preview scene of Studio Mode. The stand-in takes its own reference.
+EXPORT void fake_set_preview(obs_source_t *scene)
+{
+	obs_source_t *keep = obs_source_get_ref(scene);
+	obs_source_release(g_preview);
+	g_preview = keep;
+}
+
+EXPORT void fake_set_transition_duration(int ms)
+{
+	g_transition_ms = ms;
+}
+
+EXPORT void fake_set_last_recording(const char *path)
+{
+	g_last_recording = path;
+}
+
 EXPORT void fake_reset(void)
 {
+	obs_source_release(g_preview);
+	g_preview = nullptr;
+	g_studio = false;
 	if (g_config)
 		config_close(g_config);
 	g_config = nullptr;

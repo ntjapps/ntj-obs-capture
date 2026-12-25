@@ -22,6 +22,7 @@ struct Config {
 	uint32_t limit = 720;          // short side; 0 = the size of the source
 	uint32_t fps = 30;             // 30 | 60
 	bool guard = true;
+	bool switch_log = true;        // write switch-log.jsonl and switch-segments.csv next to the files
 	int stop_wait_s = 5;           // how long a file may take to finish before it is ended by force
 	bool debug_lag = false;        // tests: pretend that the main output lags
 	std::string debug_fail_item;   // tests: the encoder of the item with this name does not exist
@@ -52,7 +53,7 @@ namespace session {
 // The private source that draws a scene or source into the canvas of its file. Register it once at load.
 void register_view_source();
 
-// Returns "" or the reason why nothing was started. Returns at once; the files start a moment later.
+// Returns "" or the reason why nothing was started (the caller logs it). Returns at once; the files start a moment later.
 std::string start(const Config &config, const std::string &base_dir);
 // Ends all files in the background. Does not wait.
 void stop();
@@ -74,8 +75,11 @@ std::string last_message();
 void set_message(const std::string &text);
 // Log and, on Windows, a message box that does not block. While OBS streams no box is opened over the screen (the taskbar
 // entry flashes, the text is in the status and the log, and the box comes when the stream has ended), unless the text
-// answers something the owner just did (`answers_owner`: a menu entry, a hotkey, a button).
-void notify(const std::string &text, bool answers_owner = false);
+// answers something the owner just did (`answers_owner`: a menu entry, a hotkey, a button). `in_log`: the caller has written it
+// to the log already.
+void notify(const std::string &text, bool answers_owner = false, bool in_log = false);
+// Ends the thread that waits for the end of a stream to show a held box. Part of begin_shutdown; also for the unload.
+void stop_box_watch();
 // OBS is closing (its exit event): from now on no thread of this plugin that outlives the event touches libobs, no box is
 // opened, and the texts that still wait for a box are written to `unshown_path` (the settings show them at the next start
 // of OBS, so that a lost file is still told). Call it after stop_and_wait.

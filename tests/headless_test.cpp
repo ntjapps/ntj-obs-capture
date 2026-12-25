@@ -29,11 +29,15 @@
 #include <dirent.h>
 #include <execinfo.h>
 #include <signal.h>
+#include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <graphics/graphics.h>
 #include <graphics/vec2.h>
+#include <media-io/video-frame.h>
+#include <media-io/video-io.h>
 #include <obs-frontend-api.h>
 #include <obs.h>
 #include <util/base.h>
@@ -46,6 +50,8 @@
 #include "obs_bench.hpp"
 
 namespace fs = std::filesystem;
+
+extern std::atomic<bool> g_scaler_fails; // tests/scaler_stub.cpp
 
 extern "C" {
 void fake_set_profile(const char *profile_dir, const char *config_file, const char *mode, const char *simple_dir,
@@ -412,6 +418,22 @@ static void noisy_destroy(void *data)
 	delete n;
 }
 
+// A filter that makes a source half as big, like a crop.
+static void register_half()
+{
+	obs_source_info info = {};
+	info.id = "ntj_test_half";
+	info.type = OBS_SOURCE_TYPE_FILTER;
+	info.output_flags = OBS_SOURCE_VIDEO;
+	info.get_name = [](void *) { return "NTJ test filter, half size"; };
+	info.create = [](obs_data_t *, obs_source_t *self) { return (void *)self; };
+	info.destroy = [](void *) {};
+	info.get_width = [](void *d) { return obs_source_get_base_width(obs_filter_get_target((obs_source_t *)d)) / 2; };
+	info.get_height = [](void *d) { return obs_source_get_base_height(obs_filter_get_target((obs_source_t *)d)) / 2; };
+	info.video_render = [](void *d, gs_effect_t *) { obs_source_skip_video_filter((obs_source_t *)d); };
+	obs_register_source(&info);
+}
+
 static void register_noisy()
 {
 	obs_source_info info = {};
@@ -422,6 +444,95 @@ static void register_noisy()
 	info.create = noisy_create;
 	info.destroy = noisy_destroy;
 	obs_register_source(&info);
+}
+
+// ------------------------------------------------------------------------------ a camera for the loss tests
+
+// Sends numbered pictures from its own thread at any rate, also in bursts (a camera on a busy USB or network link hands over
+// several pictures at once, each with the time it was taken). `buffered` is how OBS treats most video devices by default.
+struct LossCam {
+	obs_source_t *src = nullptr;
+	uint32_t w = 1280, h = 720, burst = 1;
+	uint64_t interval = 33333333;
+	std::atomic<bool> run{true};
+	std::atomic<uint32_t> sent{0};
+	std::thread th;
+};
+static const char *losscam_name(void *) { return "NTJ test camera, numbered pictures at any rate"; }
+static void *losscam_create(obs_data_t *settings, obs_source_t *source)
+{
+	auto *c = new LossCam;
+	c->src = source;
+	c->w = (uint32_t)obs_data_get_int(settings, "width");
+	c->h = (uint32_t)obs_data_get_int(settings, "height");
+	c->burst = (uint32_t)obs_data_get_int(settings, "burst");
+	c->interval = (uint64_t)(1e9 / obs_data_get_double(settings, "fps"));
+	obs_source_set_async_unbuffered(source, !obs_data_get_bool(settings, "buffered"));
+	c->th = std::thread([c] {
+		const size_t luma = (size_t)c->w * c->h;
+		std::vector<uint8_t> pic(luma * 3 / 2, 128);
+		for (uint32_t y = 0; y < c->h; y++)
+			for (uint32_t x = 0; x < c->w; x++)
+				pic[(size_t)y * c->w + x] = (uint8_t)(40 + x * 120 / c->w + ((x / 32 + y / 32) & 1) * 30);
+		float matrix[16], lo[3], hi[3];
+		video_format_get_parameters_for_format(VIDEO_CS_709, VIDEO_RANGE_PARTIAL, VIDEO_FORMAT_NV12, matrix, lo, hi);
+		obs_source_frame f = {};
+		f.width = c->w;
+		f.height = c->h;
+		f.format = VIDEO_FORMAT_NV12;
+		std::memcpy(f.color_matrix, matrix, sizeof(matrix));
+		std::memcpy(f.color_range_min, lo, sizeof(lo));
+		std::memcpy(f.color_range_max, hi, sizeof(hi));
+		f.linesize[0] = f.linesize[1] = c->w;
+		f.data[0] = pic.data();
+		f.data[1] = pic.data() + luma;
+		const uint32_t b = (uint32_t)block_of(c->w, c->h);
+		uint64_t taken = os_gettime_ns();
+		while (c->run) {
+			taken += c->interval * c->burst;
+			os_sleepto_ns(taken); // the pictures of a burst come when the last of them has been taken
+			for (uint32_t i = 0; i < c->burst && c->run; i++) {
+				const uint32_t n = c->sent++;
+				for (uint32_t bit = 0; bit < 24; bit++)
+					for (uint32_t row = 0; row < b; row++)
+						std::memset(&pic[(size_t)row * c->w + (size_t)bit * b], (n >> (23 - bit)) & 1 ? 235 : 16, b);
+				f.timestamp = taken - (c->burst - 1 - i) * c->interval;
+				obs_source_output_video(c->src, &f);
+			}
+		}
+	});
+	return c;
+}
+static void losscam_destroy(void *data)
+{
+	auto *c = (LossCam *)data;
+	c->run = false;
+	if (c->th.joinable())
+		c->th.join();
+	delete c;
+}
+static void register_losscam()
+{
+	obs_source_info info = {};
+	info.id = "ntj_test_loss_cam";
+	info.type = OBS_SOURCE_TYPE_INPUT;
+	info.output_flags = OBS_SOURCE_ASYNC_VIDEO;
+	info.get_name = losscam_name;
+	info.create = losscam_create;
+	info.destroy = losscam_destroy;
+	obs_register_source(&info);
+}
+static obs_source_t *make_losscam(const char *name, double fps, uint32_t burst, bool buffered, uint32_t w = 1280, uint32_t h = 720)
+{
+	obs_data_t *d = obs_data_create();
+	obs_data_set_int(d, "width", w);
+	obs_data_set_int(d, "height", h);
+	obs_data_set_int(d, "burst", burst);
+	obs_data_set_double(d, "fps", fps);
+	obs_data_set_bool(d, "buffered", buffered);
+	obs_source_t *s = obs_source_create("ntj_test_loss_cam", name, d, nullptr);
+	obs_data_release(d);
+	return s;
 }
 
 static obs_source_t *make_noisy(const char *name, uint32_t w, uint32_t h, bool noise, double tone_hz)
@@ -559,7 +670,9 @@ static std::vector<std::string> files_in(const std::string &dir)
 	std::vector<std::string> v;
 	if (fs::exists(dir))
 		for (auto &e : fs::directory_iterator(dir))
-			if (e.path().extension() != ".txt") // start-times.txt is checked on its own
+			// start-times.txt and the two files of the switching log are checked on their own; anything else unexpected is a finding
+			if (e.path().filename() != "start-times.txt" && e.path().filename() != "switch-log.jsonl" &&
+			    e.path().filename() != "switch-segments.csv")
 				v.push_back(e.path().filename().string());
 	std::sort(v.begin(), v.end());
 	return v;
@@ -769,6 +882,228 @@ static void scenario_menu_and_settings()
 	obs_source_release(cam);
 }
 
+struct LossSum {
+	uint64_t lost = 0, slots = 0;
+	int files = 0;
+};
+static LossSum loss_of(const std::string &file, size_t from);
+
+static std::string read_file(const std::string &path)
+{
+	std::ifstream f(path, std::ios::binary);
+	std::stringstream ss;
+	ss << f.rdbuf();
+	return f ? ss.str() : "(no file)";
+}
+
+// OBS switches to another profile. As OBS does it: CHANGING first, but not for a profile that is new, duplicated or renamed.
+static void use_profile(const std::string &dir, bool changing = true)
+{
+	fs::create_directories(dir);
+	if (changing)
+		fake_fire_event(OBS_FRONTEND_EVENT_PROFILE_CHANGING);
+	fake_set_profile(dir.c_str(), (g_work + "/other-basic.ini").c_str(), "Simple", g_base.c_str(), "");
+	fake_fire_event(OBS_FRONTEND_EVENT_PROFILE_CHANGED);
+	fake_menu("NTJ Capture settings");
+	g_settings = fake_properties_source();
+}
+
+static bool ticked(obs_source_t *settings, obs_source_t *src)
+{
+	obs_data_t *d = obs_source_get_settings(settings);
+	const bool r = obs_data_get_bool(d, (std::string("v_") + obs_source_get_uuid(src)).c_str());
+	obs_data_release(d);
+	return r;
+}
+
+// Everything that the file system of `dir` still has room for goes into one file. Only for a small one.
+static std::string fill_disk(const std::string &dir)
+{
+	const std::string path = dir + "/filling";
+	const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	std::vector<char> block(65536, 'x');
+	size_t size = block.size(), all = 0;
+	while (fd >= 0 && size > 0 && all < (size_t)300 << 20) {
+		const ssize_t n = ::write(fd, block.data(), size);
+		if (n > 0)
+			all += (size_t)n;
+		else
+			size /= 2;
+	}
+	::close(fd);
+	CHECK(fd >= 0 && size == 0, "%s could not be filled (%zu MB written)", dir.c_str(), all >> 20);
+	return path;
+}
+
+static void press(obs_source_t *settings, const char *button)
+{
+	obs_properties_t *p = obs_source_properties(settings);
+	obs_property_t *b = obs_properties_get(p, button);
+	CHECK(b != nullptr, "no button %s", button);
+	if (b)
+		obs_property_button_clicked(b, settings);
+	obs_properties_destroy(p);
+}
+
+// The profile is on a file system that is really full (/dev/shm of the container, 64 MB). OBS's own functions call the save a
+// success there: the first one made the good settings the .bak and put an empty file in their place, the second lost the .bak too.
+static void scenario_settings_full_disk()
+{
+	step("the disk of the profile is full: the settings and their .bak stay as they are, the log and the window say it, and it is tried again");
+	char tmpl[] = "/dev/shm/ntj-profile-XXXXXX";
+	const char *made = mkdtemp(tmpl);
+	CHECK(made != nullptr);
+	if (!made)
+		return;
+	const std::string dir = made, file = dir + "/ntj-capture.json", bak = file + ".bak";
+	obs_source_t *a = make_cam("Full A", 640, 360, 30, 1), *b = make_cam("Full B", 640, 360, 30, 2);
+	const std::string ub = obs_source_get_uuid(b);
+	use_profile(dir);
+	configure({{a, false}});
+	configure({{a, true}});
+	const std::string good = read_file(file), good_bak = read_file(bak);
+	CHECK(good.find(obs_source_get_uuid(a)) != std::string::npos && good_bak.find(obs_source_get_uuid(a)) != std::string::npos);
+	const std::string filling = fill_disk(dir);
+	size_t mark = log_mark();
+	configure({{a, true}, {b, false}}); // two saves in a row
+	configure({{b, false}});
+	CHECK(read_file(file) == good, "the settings after two saves on a full disk:\n%s", read_file(file).c_str());
+	CHECK(read_file(bak) == good_bak, "the .bak after two saves on a full disk:\n%s", read_file(bak).c_str());
+	CHECK(!fs::exists(file + ".tmp"), "a part of a file was left");
+	CHECK(log_count("cannot save the settings to", mark) == 1, "log lines: %d", log_count("cannot save the settings to", mark));
+	CHECK(status().find("THE SETTINGS CANNOT BE SAVED") != std::string::npos, "status:\n%s", status().c_str());
+	CHECK(ticked(g_settings, b) && !ticked(g_settings, a), "the choice of the owner is used although it is not in the file");
+	fake_fire_event(OBS_FRONTEND_EVENT_FINISHED_LOADING); // reads the settings again: not the older ones from the file
+	CHECK(ticked(g_settings, b) && !ticked(g_settings, a), "the older settings were read over the choice of the owner");
+	fs::remove(filling);
+	press(g_settings, "refresh"); // room again, and nothing was changed: the button saves
+	CHECK(read_file(file).find(ub) != std::string::npos, "not saved after there was room:\n%s", read_file(file).c_str());
+	CHECK(status().find("CANNOT BE SAVED") == std::string::npos, "status:\n%s", status().c_str());
+	CHECK(log_has("the settings are saved again", mark));
+	use_profile(g_work + "/main-profile");
+	fs::remove_all(dir);
+	obs_source_release(a);
+	obs_source_release(b);
+	configure({});
+}
+
+// What OBS's settings window does when Cancel is pressed: the values it was opened with, on the source it was opened with.
+static void cancel_window(obs_source_t *window, obs_data_t *old_values)
+{
+	obs_data_t *d = obs_source_get_settings(window);
+	obs_data_clear(d);
+	obs_data_release(d);
+	obs_source_update(window, old_values);
+}
+
+static void scenario_window_over_profile_change()
+{
+	step("a settings window that stays open while the profile changes never writes into the settings of the new profile");
+	const std::string pa = g_work + "/prof-a", pb = g_work + "/prof-b", pc = g_work + "/prof-c";
+	obs_source_t *a = make_cam("Prof A", 640, 360, 30, 1), *b = make_cam("Prof B", 640, 360, 30, 2);
+	const std::string ua = obs_source_get_uuid(a), ub = obs_source_get_uuid(b);
+	use_profile(pa);
+	configure({{a, false}});
+	obs_source_t *window = obs_source_get_ref(g_settings);
+	obs_data_t *cur = obs_source_get_settings(window), *old_values = obs_data_create();
+	obs_data_apply(old_values, cur);
+	obs_data_release(cur);
+
+	use_profile(pb);
+	CHECK(!ticked(g_settings, a), "the new profile has the ticks of the old one");
+	configure({{b, false}});
+	const std::string in_b = read_file(pb + "/ntj-capture.json");
+	CHECK(in_b.find(ub) != std::string::npos && in_b.find(ua) == std::string::npos);
+	cancel_window(window, old_values);
+	CHECK(read_file(pb + "/ntj-capture.json") == in_b, "Cancel in the old window changed the new profile:\n%s", read_file(pb + "/ntj-capture.json").c_str());
+	CHECK(ticked(g_settings, b) && !ticked(g_settings, a), "Cancel in the old window changed the settings in use");
+	CHECK(read_file(pa + "/ntj-capture.json").find(ua) != std::string::npos, "the old profile lost its settings");
+	{
+		obs_properties_t *p = obs_source_properties(window);
+		obs_property_t *st = obs_properties_get(p, "status");
+		CHECK(st && std::strstr(obs_property_description(st), "SETTINGS OF ANOTHER PROFILE"), "the old window does not say what it shows");
+		obs_properties_destroy(p);
+	}
+	CHECK(status().find("ANOTHER PROFILE") == std::string::npos);
+
+	// back in the old profile, which has a new source now: the old window must not write under it either
+	use_profile(pa);
+	configure({{a, false}, {b, false}});
+	const std::string in_a = read_file(pa + "/ntj-capture.json");
+	CHECK(in_a.find(ub) != std::string::npos);
+	cancel_window(window, old_values);
+	CHECK(read_file(pa + "/ntj-capture.json") == in_a, "Cancel in an old window changed the profile that is in use again");
+
+	// the profile of the window is removed (as a rename does): nothing is written, nothing is complained about
+	use_profile(pc);
+	fs::remove_all(pa);
+	const size_t mark = log_mark();
+	cancel_window(window, old_values);
+	CHECK(!fs::exists(pa) && log_count("cannot save the settings", mark) == 0);
+	obs_data_release(old_values);
+	obs_source_release(window);
+	use_profile(g_work + "/main-profile");
+	obs_source_release(a);
+	obs_source_release(b);
+	configure({});
+}
+
+// A new, duplicated or renamed profile: OBS sends only PROFILE_CHANGED. The files that were started by hand go on.
+static void scenario_new_profile_while_recording()
+{
+	step("the profile is duplicated or renamed while files record that were started by hand: they go on, and the owner can stop them");
+	obs_source_t *a = make_cam("Rename A", 640, 360, 30, 1);
+	Opt o;
+	o.start_with = "manual";
+	configure({{a, false}}, o);
+	CHECK(fake_menu("NTJ Capture start / stop"));
+	CHECK(wait_recording(1), "status:\n%s", status().c_str());
+	const std::string dir = newest_session();
+	sleep_s(1);
+	const size_t mark = log_mark();
+	use_profile(g_work + "/prof-new", false);
+	CHECK(log_has("the files that record go on", mark));
+	sleep_s(2);
+	CHECK(count_in(status(), ": recording,") == 1 && newest_session() == dir, "status:\n%s", status().c_str());
+	CHECK(fake_menu("NTJ Capture start / stop"));
+	CHECK(wait_until(idle, 10000), "status:\n%s", status().c_str());
+	const Info i = verify(dir + "/Rename A.mp4");
+	CHECK(num(i, "opens") == 1 && num(i, "duration") > 2.5, "the file: %.2f s", num(i, "duration"));
+	use_profile(g_work + "/main-profile");
+	obs_source_release(a);
+	configure({});
+	sleep_s(1.1);
+}
+
+// OBS cannot convert what a camera sends. The file repeats the last picture, and that is said, with the right reason.
+static void scenario_cannot_convert()
+{
+	step("OBS cannot convert the pictures of a camera: they count as lost, and status, message and log do not blame the processor");
+	obs_source_t *a = make_cam("Odd cam", 1600, 900, 30, 1); // 1600x900 into 1280x720 goes through OBS's scaler
+	configure({{a, false}});
+	const size_t mark = log_mark();
+	g_scaler_fails = true;
+	start_rec();
+	CHECK(wait_recording(1), "status:\n%s", status().c_str());
+	CHECK(wait_until([] { return status().find("Odd cam: recording") != std::string::npos && status().find("so far): OBS cannot convert") != std::string::npos; }, 15000),
+	      "status:\n%s", status().c_str());
+	CHECK(status().find("processor is too slow") == std::string::npos, "status:\n%s", status().c_str());
+	sleep_s(3);
+	CHECK(log_count("PICTURES ARE LOST in the file of 'Odd cam': OBS cannot convert", mark) == 2 && log_count("box: PICTURES ARE LOST in the file of 'Odd cam'", mark) == 1);
+	CHECK(log_count("OBS cannot convert the pictures of a camera (", mark) == 1, "one line for each format, not for each picture: %d",
+	      log_count("OBS cannot convert the pictures of a camera (", mark));
+	stop_rec();
+	CHECK(wait_until(idle, 15000));
+	g_scaler_fails = false;
+	const LossSum l = loss_of("Odd cam", mark);
+	std::printf("    pictures lost: %llu of %llu\n", (unsigned long long)l.lost, (unsigned long long)l.slots);
+	CHECK(l.slots >= 100 && l.lost + 3 >= l.slots, "all of them are lost");
+	CHECK(status().find("PICTURES WERE LOST:") != std::string::npos && status().find("the processor was too slow") == std::string::npos, "status:\n%s", status().c_str());
+	obs_source_release(a);
+	configure({});
+	sleep_s(1.1);
+}
+
 static void scenario_three_items(bool print_numbers)
 {
 	step("three items at once: a camera (direct), a drawing source with sound and a scene (canvas)");
@@ -838,6 +1173,8 @@ static void scenario_three_items(bool print_numbers)
 	auto names = files_in(dir);
 	CHECK((names == std::vector<std::string>{"Cam 720.mp4", "Scene A.mp4", "Screen.mp4"}), "files: %zu in %s", names.size(),
 	      dir.c_str());
+	CHECK(fs::exists(dir + "/start-times.txt") && fs::exists(dir + "/switch-log.jsonl") && fs::exists(dir + "/switch-segments.csv"),
+	      "the start times and the switching log (on by default) are in the folder");
 
 	// the camera: direct path
 	Info c = verify(dir + "/Cam 720.mp4", strip_arg(1280, 720) + " --points 1067,620");
@@ -1253,6 +1590,9 @@ static void scenario_guard()
 	CHECK(num(verify(dir + "/Z screen.mp4"), "opens") == 1, "the ended file is complete");
 	CHECK(status().find("Z screen: ended to protect the stream") != std::string::npos, "the reason stays after the recording: %s", status().c_str());
 
+	// what was held during the stream is told now, within two looks of the watch
+	CHECK(wait_until([&] { return log_has("box: The stream lags. The file of 'Z screen'", mark); }, 6000), "the held message never came");
+
 	// The same lag while OBS only records and does not stream: half rate may help, but no file is ended.
 	mark = log_mark();
 	start_rec();
@@ -1268,6 +1608,147 @@ static void scenario_guard()
 	configure({});
 	sleep_s(1);
 	report_survivors("after the guard test");
+}
+
+// ------------------------------------------------------------------------- a stream of another plugin
+
+// Streams like ntj-obs-vertical: an output with a service, an encoder and a video of its own, and OBS itself neither streams
+// nor records, so no event of OBS tells the plugin anything. `slow_ms`: the encoder's thread is held up for each picture.
+struct OtherStream {
+	video_t *video = nullptr;
+	obs_encoder_t *enc = nullptr;
+	obs_output_t *out = nullptr;
+	obs_service_t *service = nullptr;
+	std::atomic<int> slow_ms{0};
+	std::atomic<bool> run{true};
+	std::thread feeder;
+
+	static void slow(void *p, video_data *)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(((OtherStream *)p)->slow_ms.load()));
+	}
+	bool start()
+	{
+		video_output_info vi = {};
+		vi.name = "ntj test vertical";
+		vi.format = VIDEO_FORMAT_NV12;
+		vi.fps_num = 30;
+		vi.fps_den = 1;
+		vi.width = 360;
+		vi.height = 640;
+		vi.cache_size = 6;
+		vi.colorspace = VIDEO_CS_709;
+		vi.range = VIDEO_RANGE_PARTIAL;
+		if (video_output_open(&video, &vi) != VIDEO_OUTPUT_SUCCESS)
+			return false;
+		video_output_connect(video, nullptr, slow, this);
+		feeder = std::thread([this] {
+			auto next = std::chrono::steady_clock::now();
+			while (run) {
+				video_frame f;
+				if (video_output_lock_frame(video, &f, 1, os_gettime_ns())) {
+					std::memset(f.data[0], 100, (size_t)f.linesize[0] * 640);
+					std::memset(f.data[1], 128, (size_t)f.linesize[1] * 320);
+					video_output_unlock_frame(video);
+				}
+				next += std::chrono::microseconds(33333);
+				std::this_thread::sleep_until(next);
+			}
+		});
+		obs_data_t *d = obs_data_create();
+		obs_data_set_string(d, "preset", "ultrafast");
+		enc = obs_video_encoder_create("obs_x264", "test vertical video", d, nullptr);
+		obs_data_release(d);
+		obs_encoder_set_video(enc, video);
+		service = obs_service_create("ntj_test_service", "test service", nullptr, nullptr);
+		out = obs_output_create("ntj_test_stream", "test vertical stream", nullptr, nullptr);
+		obs_output_set_video_encoder(out, enc);
+		obs_output_set_service(out, service);
+		return obs_output_start(out);
+	}
+	// The order of ntj-obs-vertical: the outputs first, then the encoder, then the video.
+	void stop()
+	{
+		slow_ms = 0;
+		obs_output_stop(out);
+		wait_until([&] { return !obs_output_active(out); }, 5000);
+		obs_output_release(out);
+		obs_service_release(service);
+		wait_until([&] { return !obs_encoder_active(enc); }, 5000);
+		obs_encoder_release(enc);
+		run = false;
+		feeder.join();
+		video_output_disconnect(video, slow, this);
+		video_output_close(video);
+	}
+	static void register_types()
+	{
+		obs_service_info s = {};
+		s.id = "ntj_test_service";
+		s.get_name = [](void *) { return "NTJ test service"; };
+		s.create = [](obs_data_t *, obs_service_t *) { return bzalloc(1); };
+		s.destroy = [](void *p) { bfree(p); };
+		s.get_protocol = [](void *) { return "RTMP"; };
+		obs_register_service(&s);
+		obs_output_info o = {};
+		o.id = "ntj_test_stream";
+		o.flags = OBS_OUTPUT_VIDEO | OBS_OUTPUT_ENCODED | OBS_OUTPUT_SERVICE;
+		o.encoded_video_codecs = "h264";
+		o.protocols = "RTMP";
+		o.get_name = [](void *) { return "NTJ test stream"; };
+		o.create = [](obs_data_t *, obs_output_t *out) { return (void *)out; };
+		o.destroy = [](void *) {};
+		o.start = [](void *p) {
+			auto *out = (obs_output_t *)p;
+			return obs_output_can_begin_data_capture(out, 0) && obs_output_initialize_encoders(out, 0) && obs_output_begin_data_capture(out, 0);
+		};
+		o.stop = [](void *p, uint64_t) { obs_output_end_data_capture((obs_output_t *)p); };
+		o.encoded_packet = [](void *, encoder_packet *) {};
+		obs_register_output(&o);
+	}
+};
+
+static void scenario_other_stream()
+{
+	step("only another plugin streams: its encoder falls behind, so the guard slows and ends a file; the message waits for the end of that stream");
+	OtherStream::register_types();
+	obs_source_t *a = make_cam("Beside A", 640, 360, 30, 1);
+	Opt o;
+	o.guard = true;
+	configure({{a, false}}, o);
+	const size_t mark = log_mark();
+	OtherStream s;
+	const bool ok = s.start();
+	CHECK(ok, "the other stream does not start: %s", s.out && obs_output_get_last_error(s.out) ? obs_output_get_last_error(s.out) : "");
+	CHECK(fake_menu("NTJ Capture start / stop"));
+	CHECK(wait_recording(1), "status:\n%s", status().c_str());
+	const uint32_t lag0 = obs_get_lagged_frames();
+	sleep_s(5);
+	// (OBS that lags by itself on a busy machine may halve the rate too: that is right, and says nothing here)
+	CHECK(!log_has("every second frame", mark) || obs_get_lagged_frames() - lag0 >= 3, "half rate although nothing lags");
+	// About 20 of 30 pictures a second get through. (Not much slower: the counter of skipped pictures moves only when the encoder
+	// gets to them, so one that does hardly anything skips hardly anything by that counter. OBS's own stream has the same figure.)
+	s.slow_ms = 45;
+	CHECK(wait_until([&] { return log_has("every second frame", mark); }, 15000), "the guard does not see the other stream");
+	CHECK(wait_until([&] { return log_has("was ended to protect the stream", mark); }, 20000), "no file was ended for the other stream");
+	CHECK(wait_until(idle, 10000), "status:\n%s", status().c_str());
+	sleep_s(5); // longer than the watch needs for two looks
+	CHECK(!log_has("box: The stream lags", mark), "a box opened while the other plugin streams");
+	CHECK(log_count("was ended to protect the stream", mark) == 1, "the warning is in the log %d times", log_count("was ended to protect the stream", mark));
+	s.stop();
+	CHECK(wait_until([&] { return log_has("box: The stream lags", mark); }, 8000), "the held message never came, although no stream runs any more");
+	sleep_s(0.5);
+	const int threads = thread_count();
+	sleep_s(3);
+	CHECK(thread_count() <= threads, "threads after the message: %d, then %d", threads, thread_count());
+	CHECK(log_count("box: The stream lags", mark) == 1);
+	if (!idle()) { // only after a failed check: the next scenarios need a clean start
+		fake_menu("NTJ Capture start / stop");
+		wait_until(idle, 10000);
+	}
+	obs_source_release(a);
+	configure({});
+	sleep_s(1.1);
 }
 
 
@@ -1364,9 +1845,11 @@ static void scenario_nothing_ticked()
 	sleep_s(0.5);
 	CHECK(idle());
 	CHECK(dirs_in_base() == before, "an empty folder was made for ticks of another collection");
-	// ticks exist, but none belongs to this collection: the owner is told (a log line from the start, and the message itself)
+	// ticks exist, but none belongs to this collection: the owner is told, and the warning is in the log once
 	CHECK(status().find("belong to another scene collection") != std::string::npos, "status: %s", status().c_str());
-	CHECK(log_count("belong to another scene collection", mark) >= 2, "no message was given: %d", log_count("belong to another scene collection", mark));
+	CHECK(log_count("not started: Nothing is ticked", mark) == 1 && log_count("box: Nothing is ticked", mark) == 1 &&
+		      log_count("belong to another scene collection", mark) == 2,
+	      "one log line and one message: %d", log_count("belong to another scene collection", mark));
 	configure({});
 	// no tick at all: still only a line in the log and the status, no message
 	mark = log_mark();
@@ -1535,22 +2018,40 @@ static void scenario_start_times()
 	Opt o;
 	o.fail_item = "Time bad";
 	configure({{a, false}, {b, false}, {bad, false}}, o);
+	const size_t mark = log_mark();
 	start_rec();
 	CHECK(wait_recording(2), "status:\n%s", status().c_str());
 	sleep_s(2);
 	stop_rec();
 	CHECK(wait_until(idle, 10000));
-	std::ifstream f(newest_session() + "/start-times.txt");
-	std::stringstream ss;
-	ss << f.rdbuf();
-	std::string t = ss.str();
+	std::string t = read_file(newest_session() + "/start-times.txt");
+	CHECK(t.find("Time A.mp4: begins ") != std::string::npos && t.find("recorded until the stop") != std::string::npos, "start-times.txt:\n%s", t.c_str());
+	CHECK(!fs::exists(newest_session() + "/start-times.txt.tmp"));
 	CHECK(t.find("Time A.mp4: begins ") != std::string::npos && t.find("Time B.mp4: begins ") != std::string::npos, "start-times.txt:\n%s", t.c_str());
 	CHECK(t.find("Time bad.mp4: was never started") != std::string::npos, "start-times.txt:\n%s", t.c_str());
+	CHECK(log_count("The file of 'Time bad' could not be started", mark) == 2 && log_count("box: The file of 'Time bad'", mark) == 1 &&
+		      log_count("'Time bad': the file did not start", mark) == 0,
+	      "a file that does not start is one warning and one box: %d", log_count("The file of 'Time bad' could not be started", mark));
 	CHECK(status().find("Time bad: ") != std::string::npos && status().find("Not everything was recorded") != std::string::npos,
 	      "the reason is still there after the recording:\n%s", status().c_str());
+	obs_source_release(bad);
+	sleep_s(1.1);
+
+	// the disk is full when the recording ends (a link to /dev/full, which refuses every byte): the version from the start stays
+	configure({{a, false}, {b, false}});
+	const size_t mark2 = log_mark();
+	start_rec();
+	CHECK(wait_recording(2), "status:\n%s", status().c_str());
+	const std::string times = newest_session() + "/start-times.txt";
+	CHECK(wait_until([&] { return count_in(read_file(times), ": begins ") == 2; }, 5000), "start-times.txt:\n%s", read_file(times).c_str());
+	const std::string early = read_file(times);
+	CHECK(symlink("/dev/full", (times + ".tmp").c_str()) == 0);
+	stop_rec();
+	CHECK(wait_until(idle, 10000));
+	CHECK(read_file(times) == early, "start-times.txt after a write that failed:\n%s", read_file(times).c_str());
+	CHECK(log_count("start-times.txt cannot be written", mark2) == 1);
 	obs_source_release(a);
 	obs_source_release(b);
-	obs_source_release(bad);
 	configure({});
 	sleep_s(1.1);
 }
@@ -1608,6 +2109,31 @@ static void scenario_doctor()
 	}
 	CHECK(encode == 3 && canvas == 1, "encode %d canvas %d", encode, canvas);
 	CHECK(x264 && inactive, "x264 settings of the section");
+	{
+		// A crop filter makes OBS report a smaller camera, but the raw picture is recorded: the doctor counts the file as it is.
+		// A drawn source is recorded with its filters.
+		auto sizes = [&] {
+			std::string s;
+			ParseResult p = parse_section(doctor_json(), "capture");
+			for (const Workload &w : p.section.workloads)
+				if (w.kind == Kind::Encode)
+					s += std::to_string(w.width) + "x" + std::to_string(w.height) + "*" + std::to_string(w.count) + " ";
+			return s;
+		};
+		const std::string before = sizes();
+		obs_source_t *f1 = obs_source_create_private("ntj_test_half", "half", nullptr), *f2 = obs_source_create_private("ntj_test_half", "half 2", nullptr);
+		obs_source_filter_add(cam, f1);
+		CHECK(wait_until([&] { return obs_source_get_width(cam) == 960 && obs_source_get_base_width(cam) == 1920; }, 3000),
+		      "the filter halves the camera: %u of %u", obs_source_get_width(cam), obs_source_get_base_width(cam));
+		CHECK(sizes() == before, "a filter on a camera changes what the doctor counts: %s, before %s", sizes().c_str(), before.c_str());
+		obs_source_filter_add(gfx, f2);
+		CHECK(obs_source_get_width(gfx) == 320 && sizes() != before, "the filter of a drawn source counts: %s", sizes().c_str());
+		obs_source_filter_remove(cam, f1);
+		obs_source_filter_remove(gfx, f2);
+		obs_source_release(f1);
+		obs_source_release(f2);
+		CHECK(sizes() == before, "after the filters: %s", sizes().c_str());
+	}
 	CHECK(r.section.disk_kb_per_s > 0 && !r.section.disk_path.empty(), "disk %.0f path '%s'", r.section.disk_kb_per_s, r.section.disk_path.c_str());
 
 	// while the files record, their workloads are active
@@ -1640,10 +2166,31 @@ static void scenario_doctor()
 struct Sample {
 	double total = 0, graphics = 0, cameras = 0, rest = 0;
 	uint32_t lagged = 0, skipped = 0, frames = 0;
-	uint64_t lost = 0, slots = 0; // pictures that the encoders of the files had no room for, and pictures due, in the sample
+	uint64_t lost = 0, slots = 0; // pictures of the files that were lost, and pictures due, in the whole recording (measure_case)
 	double mhz = 0;       // average clock of the processors during the sample (0: not known)
 	double throttled = 0; // seconds the container was held back by its processor cap during the sample
+	double others = 0;    // processors that everything else on the machine used (the encoders run at a low priority and wait behind it)
 };
+// More than this and the row says "not valid". A machine without other work has 0.05 to 0.1 of its own.
+constexpr double kOthersLimit = 0.25;
+
+// Busy seconds of all the processors of the machine, also those of other containers.
+static double machine_busy_s()
+{
+	std::ifstream f("/proc/stat");
+	std::string cpu;
+	double v[8] = {};
+	f >> cpu;
+	for (double &x : v)
+		f >> x;
+	return (v[0] + v[1] + v[2] + v[5] + v[6] + v[7]) / (double)sysconf(_SC_CLK_TCK); // user, nice, system, irq, softirq, steal
+}
+static double own_busy_s()
+{
+	rusage u = {};
+	getrusage(RUSAGE_SELF, &u);
+	return (double)(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + (double)(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6;
+}
 
 // A processor that runs at a low clock makes everything look dearer, and a container that is held back by its cap
 // makes the encoders fall behind: a row measured like that is marked, and is not used for the table.
@@ -1673,42 +2220,38 @@ static double throttled_seconds()
 	return 0;
 }
 
-// The pictures that the files lost: the counters of the video_t that each file's encoder reads (a picture that the encoder
-// had no room for is repeated in the file instead, and OBS and the stream notice nothing). Read from OBS's own outputs, so
-// that the test does not rest on the plugin's own bookkeeping.
-struct LossSum {
-	uint64_t lost = 0, slots = 0;
-};
-static LossSum loss_sum()
+// What the plugin counted for the files of a recording, from the line that it writes to the log for each file when it ends:
+// pictures lost and pictures due, from the start of the file to its end. That this figure is the truth is checked
+// against the pictures in the files by the loss cases (loss_case). The counters of the video_t are not used: they do not see a
+// picture that OBS or the tap never gave to it, they count repeats, and they count a loss only when the encoder gets to it (in a
+// steady overload they had 147 of 209 lost pictures).
+static LossSum loss_of(const std::string &file, size_t from) // "" = all files
 {
 	LossSum r;
-	obs_enum_outputs(
-		[](void *p, obs_output_t *o) {
-			const char *name = obs_output_get_name(o);
-			if (!name || strncmp(name, "ntj-capture file ", 17) != 0)
-				return true;
-			obs_encoder_t *e = obs_output_get_video_encoder(o);
-			video_t *v = e ? obs_encoder_video(e) : nullptr;
-			if (v) {
-				((LossSum *)p)->lost += video_output_get_skipped_frames(v);
-				((LossSum *)p)->slots += video_output_get_total_frames(v);
-			}
-			return true;
-		},
-		&r);
+	const std::string key = "': pictures lost: ";
+	std::lock_guard<std::mutex> lk(g_log_mx);
+	for (size_t i = from; i < g_log.size(); i++) {
+		const size_t at = g_log[i].find(key);
+		if (at == std::string::npos || (!file.empty() && g_log[i].find("'" + file + key) == std::string::npos))
+			continue;
+		unsigned long long lost = 0, slots = 0;
+		if (std::sscanf(g_log[i].c_str() + at + key.size(), "%llu of %llu", &lost, &slots) == 2) {
+			r.lost += lost;
+			r.slots += slots;
+			r.files++;
+		}
+	}
 	return r;
 }
 
-// `canvas_files`: files of scenes and drawn sources. OBS's own thread draws their canvases, so every frame that it lagged is a
-// picture missing from each of them (OBS writes the old one again and the video_t's skipped counter never sees it): the
-// lagged frames of the main output are added to their lost pictures, once for each file. The plugin counts the same.
-static Sample sample(double seconds, int canvas_files = 0)
+static Sample sample(double seconds)
 {
-	const LossSum loss0 = loss_sum();
 	video_t *main_video = obs_get_video();
 	uint32_t l0 = obs_get_lagged_frames(), t0 = obs_get_total_frames();
 	uint32_t s0 = main_video ? (uint32_t)video_output_get_skipped_frames(main_video) : 0;
 	double thr0 = throttled_seconds();
+	const double busy0 = machine_busy_s(), own0 = own_busy_s();
+	const auto t_busy = std::chrono::steady_clock::now();
 	std::atomic<bool> done{false};
 	double mhz_sum = 0;
 	int mhz_n = 0;
@@ -1728,6 +2271,8 @@ static Sample sample(double seconds, int canvas_files = 0)
 	Sample r;
 	r.mhz = mhz_n ? mhz_sum / mhz_n : 0;
 	r.throttled = throttled_seconds() - thr0;
+	r.others = std::max(0.0, ((machine_busy_s() - busy0) - (own_busy_s() - own0)) /
+					 std::chrono::duration<double>(std::chrono::steady_clock::now() - t_busy).count());
 	for (auto &t : th)
 		r.total += t.cpu;
 	r.graphics = bench::cpu_of(th, "libobs: graphic") + bench::cpu_of(th, "llvmpipe");
@@ -1736,12 +2281,6 @@ static Sample sample(double seconds, int canvas_files = 0)
 	r.lagged = obs_get_lagged_frames() - l0;
 	r.frames = obs_get_total_frames() - t0;
 	r.skipped = main_video ? (uint32_t)video_output_get_skipped_frames(main_video) - s0 : 0;
-	const LossSum loss1 = loss_sum();
-	r.lost = loss1.lost >= loss0.lost ? loss1.lost - loss0.lost : 0;
-	r.slots = loss1.slots >= loss0.slots ? loss1.slots - loss0.slots : 0;
-	r.lost += (uint64_t)r.lagged * (uint64_t)canvas_files;
-	if (r.lost > r.slots)
-		r.lost = r.slots;
 	return r;
 }
 
@@ -1754,8 +2293,10 @@ static void print_row(const char *label, const Sample &s, double base_rest)
 	else
 		std::snprintf(lostcol, sizeof(lostcol), "%4.1f %% (%llu of %llu)%s", 100.0 * (double)s.lost / (double)s.slots, (unsigned long long)s.lost,
 			      (unsigned long long)s.slots, ntjc::does_not_fit(s.lost, s.slots) ? " DOES NOT FIT" : "");
-	std::printf("  | %-50s | %5.2f | %5.2f | %5.2f | %5.2f | %+5.2f | %3u / %3u of %u | %-34s | %4.0f MHz%s |\n", label, s.total, s.graphics,
-		    s.cameras, s.rest, s.rest - base_rest, s.lagged, s.skipped, s.frames, lostcol, s.mhz,
+	char others[64];
+	std::snprintf(others, sizeof(others), ", others %.2f%s", s.others, s.others > kOthersLimit ? " BUSY MACHINE (not valid)" : "");
+	std::printf("  | %-50s | %5.2f | %5.2f | %5.2f | %5.2f | %+5.2f | %3u / %3u of %u | %-34s | %4.0f MHz%s%s |\n", label, s.total, s.graphics,
+		    s.cameras, s.rest, s.rest - base_rest, s.lagged, s.skipped, s.frames, lostcol, s.mhz, others,
 		    s.throttled > 0.05 ? (std::string(", HELD BACK ") + std::to_string((int)(s.throttled * 1000)) + " ms (not valid)").c_str() : "");
 	std::fflush(stdout);
 }
@@ -1763,8 +2304,9 @@ static void print_row(const char *label, const Sample &s, double base_rest)
 static void print_header()
 {
 	std::printf("  | %-50s | %5s | %5s | %5s | %5s | %5s | %-17s | %-34s |\n", "case", "total", "draw", "cams", "rest", "plugin", "lagged/skipped", "lost pictures of the files");
-	std::printf("  (the plugin column is rest minus the rest of OBS alone; a row that was held back by the container cap is not valid;\n"
-		    "   a row that lost more than 5 percent of the pictures of its files DOES NOT FIT: the files jerk, however low the cost looks)\n");
+	std::printf("  (the plugin column is rest minus the rest of OBS alone; a row that was held back by the container cap is not valid,\n"
+		    "   nor is one during which other programs on the machine used more than %.2f of a processor;\n"
+		    "   a row that lost more than 5 percent of the pictures of its files DOES NOT FIT: the files jerk, however low the cost looks)\n", kOthersLimit);
 }
 
 // Records n items for a while and returns what it costs, minus the part that exists without them.
@@ -1794,15 +2336,20 @@ static Sample measure_case(const char *label, const std::string &kind, int n, ui
 	o.limit = limit;
 	o.fps = fps;
 	configure(picks, o);
+	const size_t mark = log_mark();
 	start_rec();
 	bool ok = wait_recording(n, 20000);
 	CHECK(ok, "case '%s': status:\n%s", label, status().c_str());
 	sleep_s(3);
-	Sample u = sample(6, kind == "gfx" ? n : 0);
-	print_row(label, u, base_rest);
+	Sample u = sample(6);
 	stop_rec();
 	// on a saturated machine the encoders need a while to catch up with their backlog (stop_wait is 90 s)
 	CHECK(wait_until(idle, 100000), "case '%s': the files did not finish", label);
+	const LossSum l = loss_of("", mark);
+	CHECK(l.files == n, "case '%s': %d of %d files have a figure of their lost pictures", label, l.files, n);
+	u.lost = l.lost;
+	u.slots = l.slots;
+	print_row(label, u, base_rest);
 	for (auto *s : srcs)
 		obs_source_release(s);
 	configure({});
@@ -1873,6 +2420,179 @@ static int canvas_cpu_main(const char *plugin, const char *data)
 	print_row("OBS alone, nothing recorded", idle_s, idle_s.rest);
 	measure_case("1 drawing source 720p, canvas path", "gfx", 1, 1280, 720, "720", idle_s.rest);
 	measure_case("4 drawing sources 720p, canvas path", "gfx", 4, 1280, 720, "720", idle_s.rest);
+	std::printf("%d checks passed, %d failed\n", g_pass, g_fail);
+	std::fflush(stdout);
+	bench::stop_obs();
+	_exit(g_fail ? 1 : 0);
+}
+
+
+// ------------------------------------------------------------------------------ the loss meter against the files
+
+// Time that the threads of this process that have no name of their own (x264, the session) waited for a processor, in seconds.
+static double wait_for_cpu_s()
+{
+	double sum = 0;
+	for (auto &e : fs::directory_iterator("/proc/self/task")) {
+		std::ifstream c(e.path() / "comm"), f(e.path() / "schedstat");
+		std::string n;
+		std::getline(c, n);
+		uint64_t on = 0, wait = 0;
+		if (n == "headless_test" && f >> on >> wait)
+			sum += wait / 1e9;
+	}
+	return sum;
+}
+
+struct LossCase {
+	const char *what;
+	int cams;
+	double fps;
+	uint32_t burst;
+	bool buffered;
+	uint32_t w, h;
+	int burners;   // threads that take processor time away from the encoders, as another program would
+	int render_ms; // a source on the program takes this long to draw: OBS lags and does not hand over every camera picture
+};
+
+// The plugin's figure and the truth: the pictures in the files are decoded and their numbers are read. The camera numbers
+// every picture, so a number that is missing between the first and the last one of a file is a picture that was lost. A file that
+// ends with repeats of one picture lost the pictures of that time too, but no later number shows it (a loaded run had 84 such
+// pictures of 300, and the meter was right): each repeat at the end is one more that was due.
+static void loss_case(const LossCase &k)
+{
+	step(k.what);
+	std::vector<obs_source_t *> srcs;
+	std::vector<Pick> picks;
+	for (int i = 0; i < k.cams; i++) {
+		srcs.push_back(make_losscam(("L" + std::to_string(i)).c_str(), k.fps, k.burst, k.buffered, k.w, k.h));
+		picks.push_back({srcs.back(), false});
+	}
+	Opt o;
+	o.stop_wait = 60;
+	configure(picks, o);
+	const size_t mark = log_mark();
+	start_rec();
+	CHECK(wait_recording(k.cams, 20000), "status:\n%s", status().c_str());
+	const uint32_t lag0 = obs_get_lagged_frames(), all0 = obs_get_total_frames();
+	const double wait0 = wait_for_cpu_s();
+	obs_source_t *slow = k.render_ms ? make_gfx("Slow program", 320, 180, 0xFF0000FF, 0) : nullptr;
+	if (slow) {
+		obs_set_output_source(0, slow);
+		g_gfx_render_ms = k.render_ms;
+	}
+	std::atomic<bool> burn{true};
+	std::vector<std::thread> burners;
+	for (int i = 0; i < k.burners; i++)
+		burners.emplace_back([&] {
+			while (burn) {
+			}
+		});
+	const double thr0 = throttled_seconds();
+	sleep_s(10);
+	const double wait1 = wait_for_cpu_s(), thr1 = throttled_seconds();
+	const uint32_t lag1 = obs_get_lagged_frames(), all1 = obs_get_total_frames();
+	burn = false;
+	for (auto &t : burners)
+		t.join();
+	if (slow) {
+		g_gfx_render_ms = 0;
+		obs_set_output_source(0, nullptr);
+		obs_source_release(slow);
+	}
+	stop_rec();
+	CHECK(wait_until(idle, 90000), "the files did not finish");
+	const std::string dir = newest_session();
+	std::printf("    OBS lagged %u of %u frames; x264 waited %.1f s for a processor in 10 s; container held back %.1f s\n", lag1 - lag0, all1 - all0,
+		    wait1 - wait0, thr1 - thr0);
+	for (int i = 0; i < k.cams; i++) {
+		const std::string name = "L" + std::to_string(i);
+		Info f = verify(dir + "/" + name + ".mp4", strip_arg(1280, 720));
+		const double span = num(f, "last_counter") - num(f, "first_counter") + 1, distinct = num(f, "distinct");
+		const double tail = num(f, "tail_repeats");
+		const double wanted = (k.fps > 30 ? span * 30 / k.fps : span) + tail; // a file of 30 takes 30 of the pictures a second
+		const double truth = wanted > 0 ? 100.0 * std::max(0.0, wanted - distinct) / wanted : 100;
+		const LossSum l = loss_of(name, mark);
+		const double lost = (double)l.lost, due = (double)l.slots;
+		const double meter = due > 0 ? 100.0 * lost / due : -1;
+		std::printf("    %s: file %.0f pictures, camera %.0f to %.0f and %.0f repeats at the end, %.0f of about %.0f are in it: %.1f %% missing | the meter says %.1f %% (%.0f of %.0f)\n",
+			    name.c_str(), num(f, "frames"), num(f, "first_counter"), num(f, "last_counter"), tail, distinct, wanted, truth, meter, lost, due);
+		std::fflush(stdout);
+		CHECK(num(f, "monotonic") == 1 && num(f, "frames") >= 200);
+		// The whole file is counted, from its first picture to its last one: the camera pictures between them that were due.
+		if (!k.burners && !k.render_ms)
+			CHECK(std::fabs(due - wanted) <= 12, "the meter counted %.0f pictures, the file spans %.0f", due, wanted);
+		CHECK(due >= 100 && std::fabs(meter - truth) <= 10, "the meter says %.1f %%, the file misses %.1f %%", meter, truth);
+	}
+	for (auto *s : srcs)
+		obs_source_release(s);
+	configure({});
+	sleep_s(1.1); // another folder name (one second)
+}
+
+// The same for a drawn source on a canvas. It draws the number of OBS's frame, so a picture of the file that has the number of the
+// one before it is a repeat: OBS was late and drew no new one.
+static void canvas_loss_case(const char *what, int render_ms)
+{
+	step(what);
+	obs_source_t *g = make_gfx("Canvas", 480, 270, 0xFF0000FF, 0);
+	Opt o;
+	o.stop_wait = 60;
+	configure({{g, false}}, o);
+	const size_t mark = log_mark();
+	start_rec();
+	CHECK(wait_recording(1, 20000), "status:\n%s", status().c_str());
+	const uint32_t lag0 = obs_get_lagged_frames(), all0 = obs_get_total_frames();
+	g_gfx_render_ms = render_ms;
+	sleep_s(10);
+	const uint32_t lag1 = obs_get_lagged_frames(), all1 = obs_get_total_frames();
+	stop_rec();
+	g_gfx_render_ms = 0;
+	CHECK(wait_until(idle, 90000), "the file did not finish");
+	Info f = verify(newest_session() + "/Canvas.mp4", strip_arg(480, 270));
+	const double frames = num(f, "frames"), truth = frames > 0 ? 100.0 * (frames - num(f, "distinct")) / frames : 100;
+	const LossSum l = loss_of("Canvas", mark);
+	const double meter = l.slots ? 100.0 * (double)l.lost / (double)l.slots : -1;
+	std::printf("    OBS lagged %u of %u frames; %.0f pictures in the file, %.0f of them new: %.1f %% repeated | the meter says %.1f %% (%llu of %llu)\n",
+		    lag1 - lag0, all1 - all0, frames, num(f, "distinct"), truth, meter, (unsigned long long)l.lost, (unsigned long long)l.slots);
+	CHECK(frames >= 200 && l.slots >= 100 && std::fabs(meter - truth) <= 10, "the meter says %.1f %%, the file repeats %.1f %%", meter, truth);
+	obs_source_remove(g);
+	obs_source_release(g);
+	configure({});
+	sleep_s(1.1);
+}
+
+static int loss_main(const char *plugin, const char *data)
+{
+	if (!init_env(plugin, data, 1280, 720, 60, "loss"))
+		return 1;
+	const LossCase cases[] = {
+		{"loss: 1 camera at exactly 30", 1, 30, 1, false, 1280, 720, 0, 0},
+		{"loss: 1 camera a little faster (30.3)", 1, 30.3, 1, false, 1280, 720, 0, 0},
+		{"loss: 1 camera a little slower (29.7)", 1, 29.7, 1, false, 1280, 720, 0, 0},
+		{"loss: 1 camera at 60 into 30", 1, 60, 1, false, 1280, 720, 0, 0},
+		{"loss: 1 camera in bursts of 3 (buffered)", 1, 30, 3, true, 1280, 720, 0, 0},
+		{"loss: 4 cameras 720p30", 4, 30, 1, false, 1280, 720, 0, 0},
+		{"loss: 4 cameras 1080p30 into 720p", 4, 30, 1, false, 1920, 1080, 0, 0},
+		{"loss: 2 cameras 720p30 while another program takes the processors", 2, 30, 1, false, 1280, 720, 6, 0},
+		{"loss: 1 camera at 30 while OBS draws too slowly (55 ms a frame)", 1, 30, 1, false, 1280, 720, 0, 55},
+	};
+	const char *only = getenv("NTJ_LOSS_CASE");
+	int i = 0;
+	for (const LossCase &c : cases)
+		if (++i && (!only || !*only || std::strchr(only, '0' + i)))
+			loss_case(c);
+	const std::pair<const char *, int> canvases[] = {
+		{"loss: a drawn source, OBS is on time", 0},
+		{"loss: a drawn source, OBS draws every second frame (25 ms a frame): a file of 30 has all its pictures", 25},
+		{"loss: a drawn source, OBS draws about 15 frames a second", 60},
+	};
+	char key = 'A';
+	for (const auto &c : canvases) {
+		if (!only || !*only || std::strchr(only, key))
+			canvas_loss_case(c.first, c.second);
+		key++;
+	}
 	std::printf("%d checks passed, %d failed\n", g_pass, g_fail);
 	std::fflush(stdout);
 	bench::stop_obs();
@@ -1973,8 +2693,8 @@ static void abandon_loss_phase()
 	CHECK(st.find("\nPICTURES ARE LOST: the processor is too slow for all these files") != std::string::npos, "the line over the files is missing:\n%s", st.c_str());
 	CHECK(st.find("recording,") != std::string::npos, "the files go on:\n%s", st.c_str());
 	sleep_s(4);
-	CHECK(log_count("PICTURES ARE LOST in the file of", lmark) >= 1 && log_count("PICTURES ARE LOST in the file of", lmark) <= 2,
-	      "one message (the log has it from report and from the box): %d", log_count("PICTURES ARE LOST in the file of", lmark));
+	CHECK(log_count("PICTURES ARE LOST in the file of", lmark) == 2 && log_count("box: PICTURES ARE LOST in the file of", lmark) == 1,
+	      "one log line and one box: %d, %d", log_count("PICTURES ARE LOST in the file of", lmark), log_count("box: PICTURES ARE LOST in the file of", lmark));
 	CHECK(!log_has("was ended to protect the stream", lmark), "a file was ended for lost pictures");
 	g_slow_ms = 0;
 	stop_rec();
@@ -2158,6 +2878,8 @@ static bool init_env(const char *plugin, const char *data, uint32_t w, uint32_t 
 	base_set_log_handler(log_handler, nullptr); // start_obs installs its own
 	register_gfx();
 	register_noisy();
+	register_half();
+	register_losscam();
 	err = bench::load_plugin(plugin, data);
 	if (!err.empty()) {
 		std::printf("FAIL load_plugin: %s\n", err.c_str());
@@ -2226,14 +2948,29 @@ static void scenario_kill(const char *self, const char *plugin, const char *data
 		}
 	}
 	CHECK(ready, "the child did not start recording: %s", out.c_str());
+	std::string dir;
+	for (auto &e : fs::directory_iterator(g_work + "/kill-out"))
+		dir = e.path().string();
 	sleep_s(6);
+	// OBS's file writer (buffered-file-serializer.c) keeps what is less than 64 KB in memory until more comes. A real camera
+	// fills that in well under a second, but the small red picture of this test makes only about 20 KB a second, and on one slow
+	// processor less: a kill after a fixed 6 s then sometimes found an empty file (it did once). The plugin cannot change it, no
+	// setting of the output does. So the kill comes when OBS has written both files for the first time, and from then on they
+	// must open. A file that OBS never writes still fails here.
+	auto on_disk = [&](const char *name) {
+		std::error_code ec;
+		const auto n = fs::file_size(dir + "/" + name, ec);
+		return ec ? (uintmax_t)0 : n;
+	};
+	const auto t_disk = std::chrono::steady_clock::now();
+	const bool written = wait_until([&] { return on_disk("Cam.mp4") >= 60000 && on_disk("Screen.mp4") >= 60000; }, 30000);
+	const double waited = 6 + std::chrono::duration<double>(std::chrono::steady_clock::now() - t_disk).count();
+	std::printf("    killed %.1f s after both files record; on the disk: Cam.mp4 %ju, Screen.mp4 %ju bytes\n", waited, on_disk("Cam.mp4"), on_disk("Screen.mp4"));
+	CHECK(written, "OBS has written nothing for %.1f s", waited);
 	kill(pid, SIGKILL);
 	int stt = 0;
 	waitpid(pid, &stt, 0);
 	close(fds[0]);
-	std::string dir;
-	for (auto &e : fs::directory_iterator(g_work + "/kill-out"))
-		dir = e.path().string();
 	Info c = verify(dir + "/Cam.mp4");
 	Info s = verify(dir + "/Screen.mp4");
 	std::printf("    after SIGKILL: Cam.mp4 %.1f s (%s bytes), Screen.mp4 %.1f s\n", num(c, "duration"), strv(c, "size").c_str(),
@@ -2262,7 +2999,9 @@ int main(int argc, char **argv)
 	bool child = argc > 1 && std::strcmp(argv[1], "--child") == 0;
 	bool canvas_cpu = argc > 1 && std::strcmp(argv[1], "--canvas-cpu") == 0;
 	bool abandon = argc > 1 && std::strcmp(argv[1], "--abandon") == 0;
-	int a = child || canvas_cpu || abandon ? 2 : 1;
+	bool loss = argc > 1 && std::strcmp(argv[1], "--loss") == 0;
+	bool table = argc > 1 && std::strcmp(argv[1], "--cpu") == 0; // only the CPU table, to repeat it on a quiet machine
+	int a = child || canvas_cpu || abandon || loss || table ? 2 : 1;
 	if (argc < a + 4) {
 		std::printf("usage: headless_test <plugin.so> <plugin data dir> <work dir> <verify_media.py>\n");
 		return 2;
@@ -2277,15 +3016,34 @@ int main(int argc, char **argv)
 		return canvas_cpu_main(plugin, data);
 	if (abandon)
 		return abandon_main(plugin, data);
+	if (loss)
+		return loss_main(plugin, data);
 
 	step("start libobs at 1920x1080, 60 fps, load the plugin");
 	if (!init_env(plugin, data, 1920, 1080, 60, "main"))
 		return 1;
+	if (table) {
+		scenario_cpu_table();
+		std::printf("%d checks passed, %d failed\n", g_pass, g_fail);
+		std::fflush(stdout);
+		_exit(g_fail ? 1 : 0);
+	}
 	// the first scenario opens the settings window itself
 	g_settings = nullptr;
 
 	scenario_menu_and_settings();
 	report_survivors("after menu_and_settings");
+	scenario_settings_full_disk();
+	scenario_window_over_profile_change();
+	scenario_new_profile_while_recording();
+	scenario_cannot_convert();
+	report_survivors("after settings and profiles");
+	if (getenv("NTJ_FILES_ONLY")) { // working on these scenarios
+		scenario_start_times();
+		std::printf("%d checks passed, %d failed\n", g_pass, g_fail);
+		std::fflush(stdout);
+		_exit(g_fail ? 1 : 0);
+	}
 	scenario_three_items(true);
 	scenario_defaults();
 	scenario_eight();
@@ -2302,6 +3060,8 @@ int main(int argc, char **argv)
 	scenario_obs_events();
 	report_survivors("after obs_events");
 	scenario_guard();
+	scenario_other_stream();
+	report_survivors("after other_stream");
 	scenario_restart_while_finishing();
 	scenario_size_of_source();
 	scenario_nothing_ticked();
@@ -2324,6 +3084,14 @@ int main(int argc, char **argv)
 		std::fflush(stdout);
 		int rc = system(cmd.c_str());
 		CHECK(rc == 0, "the abandon run returned %d", rc);
+	}
+
+	{
+		step("the figure of the lost pictures against the pictures in the files, in a process of its own");
+		std::string cmd = std::string("'") + argv[0] + "' --loss '" + plugin + "' '" + data + "' '" + g_work + "' '" + g_verify + "'";
+		std::fflush(stdout);
+		int rc = system(cmd.c_str());
+		CHECK(rc == 0, "the loss run returned %d", rc);
 	}
 
 	if (!quick) {

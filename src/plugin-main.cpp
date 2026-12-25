@@ -5,6 +5,7 @@
 #include "frame_tap.hpp"
 #include "session.hpp"
 #include "settings.hpp"
+#include "switch_log_obs.hpp"
 #include "version.hpp"
 
 OBS_DECLARE_MODULE()
@@ -22,6 +23,7 @@ MODULE_EXPORT const char *obs_module_description(void)
 
 bool obs_module_load(void)
 {
+	ntjc::switchlog_obs::init(); // remembers OBS's user interface thread
 	ntjc::FrameTap::register_filter();
 	ntjc::session::register_view_source();
 	ntjc::settings::register_source();

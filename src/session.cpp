@@ -31,6 +31,9 @@
 
 #include "frame_tap.hpp"
 #include "own_sound.hpp"
+#include "safe_file.hpp"
+#include "switch_log_obs.hpp"
+#include "version.hpp"
 
 #define LOG(level, fmt, ...) blog(level, "[ntj-obs-capture] " fmt, ##__VA_ARGS__)
 
@@ -108,59 +111,100 @@ bool streaming_now()
 
 // Windows shows one box at a time; a text that arrives while one is open waits for the next (BoxQueue). While OBS streams
 // a held text is not shown at all, because a box over a live program can take the keyboard (a key meant for OBS would go to
-// the box): it waits until the stream has ended. Only the taskbar entry of OBS flashes meanwhile.
+// the box): it waits until no stream runs any more, OBS's own or one of another plugin. Only the taskbar entry of OBS
+// flashes meanwhile. On Linux there is no box: the text goes to the debug log at the moment when the box would open.
 std::mutex g_box_mx;
 BoxQueue g_boxes;
 
-#ifdef _WIN32
-void show_boxes()
+// The watch: a thread that exists only while a held text waits. It looks every 2 s whether a stream still runs. OBS's own
+// events would not do: a stream of another plugin (ntj-obs-vertical) ends without one, and OBS's own output is still
+// "active" for a moment after its event. All under g_box_mx.
+std::thread g_watch;
+std::condition_variable g_watch_cv;
+bool g_watching = false, g_watch_quit = false;
+
+void open_box(std::string text); // without g_box_mx
+
+void watch_held()
 {
-	if (closing())
-		return;
-	std::string text;
-	{
-		std::lock_guard<std::mutex> lk(g_box_mx);
-		text = g_boxes.take(streaming_now());
+	std::unique_lock<std::mutex> lk(g_box_mx);
+	while (!g_watch_quit && g_boxes.waiting() && !g_boxes.open()) { // an open box takes what waits, or starts a new watch
+		if (g_watch_cv.wait_for(lk, std::chrono::seconds(2), [] { return g_watch_quit; }))
+			break;
+		lk.unlock();
+		const bool live = streaming_now();
+		lk.lock();
+		if (live || g_watch_quit)
+			continue;
+		const std::string text = g_boxes.take(false);
+		if (text.empty())
+			continue;
+		lk.unlock();
+		open_box(text);
+		lk.lock();
 	}
-	if (text.empty())
+	g_watching = false;
+}
+
+// Something waits and no box is open: somebody must look when the stream ends. Call with g_box_mx held.
+void watch_if_waiting()
+{
+	if (g_watching || !g_boxes.waiting() || g_boxes.open() || closing())
 		return;
-	// OBS has no message box for plugins without Qt. A short-lived thread, so that nothing waits for the click.
-	std::thread([text] {
+	if (g_watch.joinable())
+		g_watch.join(); // an earlier one, which has let go of g_box_mx for good
+	g_watching = true;
+	g_watch_quit = false;
+	g_watch = std::thread(watch_held);
+}
+
+void open_box(std::string text)
+{
+	auto show_all = [text] {
 		std::string t = text;
 		while (!t.empty()) {
+#ifdef _WIN32
 			int n = MultiByteToWideChar(CP_UTF8, 0, t.c_str(), -1, nullptr, 0);
 			std::wstring w(n > 0 ? n : 1, L'\0');
 			MultiByteToWideChar(CP_UTF8, 0, t.c_str(), -1, &w[0], n);
 			MessageBoxW(nullptr, w.c_str(), L"NTJ Capture", MB_OK | MB_ICONWARNING);
+#else
+			LOG(LOG_DEBUG, "box: %s", t.c_str());
+#endif
 			if (closing()) // OBS is closing: what waits is kept for the next start (begin_shutdown)
 				return;
+			const bool live = streaming_now();
 			std::lock_guard<std::mutex> lk(g_box_mx);
 			g_boxes.closed();
-			t = g_boxes.take(streaming_now());
+			t = g_boxes.take(live);
+			if (t.empty())
+				watch_if_waiting();
 		}
-	}).detach();
-}
-#endif
-
-// OBS stopped streaming: the boxes that were held may come now. OBS's own output is still "active" for a moment after its
-// stop event, so look again a little later.
-void release_held_boxes()
-{
+	};
 #ifdef _WIN32
+	// OBS has no message box for plugins without Qt. A short-lived thread, so that nothing waits for the click.
+	std::thread(show_all).detach();
+#else
+	show_all();
+#endif
+}
+
+void show_boxes()
+{
+	if (closing())
+		return;
+	const bool live = streaming_now();
+	std::string text;
 	{
 		std::lock_guard<std::mutex> lk(g_box_mx);
-		if (g_boxes.waiting() == 0)
-			return;
+		text = g_boxes.take(live);
+		if (text.empty())
+			watch_if_waiting();
 	}
-	std::thread([] {
-		std::this_thread::sleep_for(std::chrono::seconds(2));
-		show_boxes(); // does nothing when OBS has closed meanwhile
-	}).detach();
-#endif
+	if (!text.empty())
+		open_box(text);
 }
 
-// Log and, on Windows, tell the owner. `hold`: while OBS streams the text waits for the end of the stream; the
-// taskbar entry of OBS flashes at once. Which text is held is decided by hold_on_air(Msg) in logic.hpp.
 // Texts that cannot be shown any more because OBS is closing are written to a file and shown at the next start of OBS.
 void keep_for_next_start(const std::string &text)
 {
@@ -169,12 +213,16 @@ void keep_for_next_start(const std::string &text)
 		return;
 	g_unshown_text += (g_unshown_text.empty() ? "" : "\n\n") + text;
 	if (!g_unshown_path.empty())
-		os_quick_write_utf8_file(g_unshown_path.c_str(), g_unshown_text.data(), g_unshown_text.size(), false);
+		replace_file(g_unshown_path, g_unshown_text, false); // no log here: OBS may be gone. The caller has logged the text
 }
 
-void notify_user(const std::string &text, bool hold = false)
+// Tells the owner: the log and, on Windows, a box and the taskbar entry of OBS, which flashes at once. `hold`: while OBS
+// streams the box waits for the end of the stream; which text is held is decided by hold_on_air(Msg) in logic.hpp.
+// `log` is false when the caller has the same text in the log already: each warning is there once.
+void notify_user(const std::string &text, bool hold, bool log = true)
 {
-	LOG(LOG_WARNING, "%s", text.c_str());
+	if (log)
+		LOG(LOG_WARNING, "%s", text.c_str());
 	if (closing()) {
 		keep_for_next_start(text);
 		return;
@@ -192,14 +240,12 @@ void notify_user(const std::string &text, bool hold = false)
 			FlashWindowEx(&fi);
 		}
 	}
+#endif
 	{
 		std::lock_guard<std::mutex> lk(g_box_mx);
 		g_boxes.add(text, hold);
 	}
 	show_boxes();
-#else
-	(void)hold;
-#endif
 }
 
 // A raw listener on a video_t that runs on the thread that encodes (x264 is called on it). It lowers
@@ -239,6 +285,9 @@ struct Priority {
 struct View {
 	obs_source_t *target = nullptr;
 	uint32_t out_w = 0, out_h = 0;
+	uint32_t divisor = 1;              // the file takes every divisor-th frame of OBS
+	LateDraws draws;                   // OBS's drawing thread only
+	std::atomic<uint64_t> late{0};     // draws.late(), for the session's thread
 };
 const char *kViewId = "ntj_capture_view";
 
@@ -249,6 +298,7 @@ void *view_create(obs_data_t *settings, obs_source_t *)
 	v->target = (obs_source_t *)(uintptr_t)obs_data_get_int(settings, "target");
 	v->out_w = (uint32_t)obs_data_get_int(settings, "w");
 	v->out_h = (uint32_t)obs_data_get_int(settings, "h");
+	v->divisor = (uint32_t)obs_data_get_int(settings, "divisor");
 	return v;
 }
 void view_destroy(void *data) { delete (View *)data; }
@@ -257,6 +307,8 @@ uint32_t view_h(void *data) { return ((View *)data)->out_h; }
 void view_render(void *data, gs_effect_t *)
 {
 	auto *v = (View *)data;
+	v->draws.drawn(obs_get_total_frames(), v->divisor); // OBS draws a canvas once for each of its frames, on the thread that counts them
+	v->late = v->draws.late();
 	uint32_t sw = obs_source_get_width(v->target), sh = obs_source_get_height(v->target);
 	if (!sw || !sh)
 		return;
@@ -314,7 +366,10 @@ struct Item {
 	bool silent = false, silent_boxed = false; // the camera sends no pictures
 	std::string silent_since;
 	LossWatch loss;                    // pictures the encoder had no room for (session thread writes, under Session::mx)
-	LossMeter meter;                   // pictures due by the clock against the video_t's counters (session thread)
+	LossMeter meter;                   // what each second of the file lost (session thread)
+	bool meter_settled = false;        // the meter counts from the first picture of the file (start_meter, check_loss)
+	uint64_t unconverted0 = 0;         // TapStats::unconverted when the file started
+	bool cannot_convert = false;       // pictures are lost because OBS cannot convert them, not because the PC is slow (under Session::mx)
 	std::atomic<bool> counted_given_up{false}; // raised in g_given_up while the output of a given-up file is still active
 	Clock::time_point stop_time;
 	uint64_t bytes = 0;
@@ -322,6 +377,7 @@ struct Item {
 	bool signal_connected = false;
 	std::atomic<int64_t> first_usec{-1}; // OBS's clock (microseconds) at the first picture of the file
 	bool packet_cb = false;
+	bool slog_started = false, slog_ended = false; // told to the switching log
 
 	std::unique_ptr<FrameTap> tap;
 	obs_canvas_t *canvas = nullptr;
@@ -387,11 +443,68 @@ public:
 	}
 	void request_stop()
 	{
+		if (slog)
+			slog->stop_listening(); // before a new recording can start: the signals are connected for one log at a time
 		mark_stop();
 		stop_flag = true;
 		cv.notify_all();
 	}
 	bool stopping() const { return stop_flag || ending; }
+
+	// The switching log (src/switch_log_obs.hpp): listens to OBS while the session runs, written by this session's thread.
+	std::unique_ptr<switchlog_obs::Log> slog;
+
+	void log_begin()
+	{
+		if (!cfg.switch_log)
+			return;
+		switchlog_obs::Params p;
+		for (auto &it : items)
+			if (it->state != ItemState::Failed)
+				p.items.push_back({it->uuid, it->name, obs_source_is_scene(it->src) || obs_source_is_group(it->src)});
+		p.plugin_version = NTJ_PLUGIN_VERSION;
+		get_obs_outputs(p.streaming, p.recording);
+		slog = switchlog_obs::Log::begin(p);
+	}
+	// The first picture of a file is known (the time that start-times.txt uses).
+	void log_started()
+	{
+		if (!slog)
+			return;
+		for (auto &it : items) {
+			const int64_t f = it->first_usec;
+			if (it->slog_started || f < 0)
+				continue;
+			it->slog_started = true;
+			switchlog::File file;
+			file.uuid = it->uuid;
+			file.file = file_name_of(it->path);
+			file.first_ns = (uint64_t)f * 1000ULL;
+			file.fps_num = rate.num;
+			file.fps_den = rate.den;
+			if (it->venc) {
+				file.cx = obs_encoder_get_width(it->venc);
+				file.cy = obs_encoder_get_height(it->venc);
+			}
+			slog->file_started(file);
+		}
+	}
+	void log_file_end(Item &it, bool abandon)
+	{
+		if (!slog || it.slog_ended)
+			return;
+		if (!it.slog_started)
+			log_started(); // a file that ended right after its first picture
+		if (!it.slog_started)
+			return;
+		it.slog_ended = true;
+		const uint64_t pictures = it.out ? obs_output_get_total_frames(it.out) : 0;
+		const std::string why = abandon ? "the disk did not finish the file" : it.reason.empty() ? "stopped" : it.reason;
+		uint64_t ago = 0;
+		if (it.stopping) // the file ended when the stop was asked; this is only noticed now
+			ago = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - it.stop_time).count();
+		slog->file_ended(it.uuid, why, pictures, it.loss.lost(), ago);
+	}
 
 	// An Item that was given up must stay in memory: OBS's threads that finish its file still call into it.
 	~Session()
@@ -410,8 +523,7 @@ public:
 	Quality quality = Quality::Normal;
 	std::unique_ptr<MainFeed> feed;
 	Guard guard;
-	uint32_t last_lagged = 0, last_skipped = 0;
-	bool guard_base = false;          // last_lagged / last_skipped are valid (OBS streamed or recorded when they were read)
+	bool guard_base = false;          // `last` is valid (something streamed, or OBS recorded, when it was read)
 	double lag_base_per_s = -1;       // lagged frames per second that OBS had before the recording; -1: not known
 	double main_fps = 60;
 	std::string note; // codec fallback, items over the limit
@@ -506,8 +618,7 @@ public:
 			for (size_t i = 0; i < cfg.missing.size(); i++)
 				m += (i ? ", " : " ") + cfg.missing[i];
 			m += ". Untick them in the NTJ Capture settings.";
-			note += (note.empty() ? "" : " ") + m;
-			LOG(LOG_WARNING, "%s", m.c_str());
+			note += (note.empty() ? "" : " ") + m; // the settings log it
 		}
 		if (items.empty()) {
 			if (!cfg.items.empty() || !cfg.missing.empty())
@@ -575,8 +686,7 @@ public:
 		if (os_mkdirs(d.c_str()) == MKDIR_ERROR)
 			return "Cannot create the folder " + d;
 		std::string probe = join_path(d, ".ntj-probe");
-		// opened, written and closed inside obs.dll: a FILE* must not cross to the C runtime of this plugin
-		if (!os_quick_write_utf8_file(probe.c_str(), "x", 1, false)) {
+		if (!replace_file(probe, "x", false)) {
 			os_rmdir(d.c_str());
 			return "Cannot write in the folder " + d;
 		}
@@ -651,6 +761,7 @@ public:
 				obs_data_set_int(vd, "target", (long long)(uintptr_t)it.src);
 				obs_data_set_int(vd, "w", out.w);
 				obs_data_set_int(vd, "h", out.h);
+				obs_data_set_int(vd, "divisor", rate.divisor);
 				it.view = obs_source_create_private(kViewId, "ntj-capture view", vd);
 				obs_data_release(vd);
 				if (!it.view)
@@ -764,6 +875,7 @@ public:
 		if (it.released)
 			return;
 		it.released = true;
+		log_file_end(it, abandon);
 		drop_source(it);
 		if (abandon && it.out) {
 			LOG(LOG_WARNING, "'%s': the file did not finish; its parts stay until OBS closes", it.name.c_str());
@@ -803,7 +915,6 @@ public:
 
 	void fail(Item &it, const std::string &why)
 	{
-		LOG(LOG_WARNING, "'%s': %s", it.name.c_str(), why.c_str());
 		set_state(it, ItemState::Failed, why);
 		report("The file of '" + it.name + "' could not be started: " + why, Msg::FileNotStarted);
 		release_output(it);
@@ -827,6 +938,7 @@ public:
 			if (why.empty())
 				why = start_output(it);
 			if (why.empty()) {
+				start_meter(it);
 				it.bytes = 0;
 				set_state(it, ItemState::Recording, "");
 				LOG(LOG_INFO, "'%s' -> %s (%s, %s, %s)", it.name.c_str(), it.path.c_str(),
@@ -840,11 +952,11 @@ public:
 				return;
 			}
 			bool next = it.chain_idx + 1 < it.chain.size();
-			LOG(LOG_WARNING, "'%s': %s%s", it.name.c_str(), why.c_str(), next ? "; the next encoder is tried" : "");
 			if (!next) {
 				fail(it, why);
 				return;
 			}
+			LOG(LOG_WARNING, "'%s': %s; the next encoder is tried", it.name.c_str(), why.c_str());
 			drop_attempt(it);
 			it.chain_idx++;
 		}
@@ -912,6 +1024,7 @@ public:
 	{
 		if (it.stopping)
 			return;
+		check_loss(it, true); // what was lost since the last look, up to this moment
 		it.stopping = true;
 		it.stop_time = Clock::now();
 		if (it.state == ItemState::Recording || it.state == ItemState::Waiting)
@@ -925,6 +1038,7 @@ public:
 	// start-times.txt: when each file began, for the editor. Taken from the first picture of each file on OBS's clock, so it
 	// holds for every encoder and also when no sound is there to line the files up by.
 	int times_known = -1;
+	bool times_failed = false; // said in the log
 
 	static std::string file_name_of(const std::string &path)
 	{
@@ -967,10 +1081,15 @@ public:
 				t += it->reason.empty() || it->reason == "stopped" ? "; recorded until the stop" : "; ended: " + it->reason;
 			t += "\n";
 		}
-		os_quick_write_utf8_file(join_path(dir, "start-times.txt").c_str(), t.data(), t.size(), false);
+		// A write that fails (a full disk) leaves the version before it, which has the files that began earlier.
+		const bool ok = replace_file(join_path(dir, "start-times.txt"), t, false);
+		if (!ok && !times_failed)
+			LOG(LOG_WARNING, "start-times.txt cannot be written (disk full?); the times of the files may be missing in it");
+		times_failed = !ok;
 	}
 
 	// Lost files are collected for two seconds and shown in one box, so that eight files that stop together are one message.
+	// The log has the line at once, and only here.
 	void report(const std::string &line, Msg kind = Msg::FileLost)
 	{
 		LOG(LOG_WARNING, "%s", line.c_str());
@@ -990,9 +1109,9 @@ public:
 		}
 		pending.clear();
 		if (!now.empty())
-			notify_user(now, false); // a file that could not be started: shown at once, also while OBS streams
+			notify_user(now, false, false); // a file that could not be started: shown at once, also while OBS streams
 		if (!held.empty())
-			notify_user(held, true);
+			notify_user(held, true, false);
 	}
 
 	static bool is_local_file(obs_source_t *src)
@@ -1042,38 +1161,93 @@ public:
 		}
 	}
 
+	struct CanvasCounters {
+		uint64_t now = 0, total = 0, skipped = 0, late = 0;
+		double fps = 0;
+	};
+	bool canvas_counters(const Item &it, CanvasCounters &c)
+	{
+		video_t *v = it.canvas ? obs_canvas_get_video(it.canvas) : nullptr;
+		if (!v || !it.view)
+			return false;
+		c.late = ((View *)obs_obj_get_data(it.view))->late;
+		c.total = video_output_get_total_frames(v);
+		c.skipped = video_output_get_skipped_frames(v);
+		c.fps = video_output_get_frame_rate(v);
+		c.now = os_gettime_ns();
+		return true;
+	}
+
+	// The file has just been started: the loss meter counts from here, so that the first second, when all the encoders open, is in
+	// it. A camera file is counted by events, so this moment is good enough. A canvas file is counted from the clock, and OBS may
+	// need a moment to draw the new canvas for the first time: check_loss moves its beginning to the first picture of the file, or
+	// that time would look like lost pictures.
+	void start_meter(Item &it)
+	{
+		it.meter = LossMeter();
+		it.meter_settled = !it.canvas_path;
+		if (!it.canvas_path) {
+			const TapStats st = it.tap->stats();
+			it.unconverted0 = st.unconverted;
+			it.meter.start_camera(st.used, st.lost);
+			return;
+		}
+		CanvasCounters c;
+		if (canvas_counters(it, c))
+			it.meter.start_canvas(c.now, c.total, c.skipped, c.late);
+	}
+
 	// Pictures that the encoder had no room for. x264 that falls behind makes the file repeat the old picture; OBS's main
-	// output and the stream notice nothing, so this is the only place that does. Once a second for every file that records.
-	void check_loss(Item &it)
+	// output and the stream notice nothing, so this is the only place that does. Once a second for every file that records, and
+	// once more when it stops (`last`: only counted, the end message and the log name it).
+	void check_loss(Item &it, bool last = false)
 	{
 		if (it.state != ItemState::Recording || it.stopping || it.released)
 			return;
-		video_t *v = it.canvas_path ? (it.canvas ? obs_canvas_get_video(it.canvas) : nullptr) : (it.tap ? it.tap->video() : nullptr);
-		if (!v)
-			return;
-		// Pictures that never reach the video_t: a camera's pictures that the tap's worker was too slow for (replaced), and,
-		// for a canvas, the frames that OBS's own thread lagged (it draws the canvas, so the file repeats the old picture).
-		const uint64_t extra = it.canvas_path ? (uint64_t)obs_get_lagged_frames() : (it.tap ? it.tap->stats().replaced : 0);
-		const LossMeter::Second sec = it.meter.update(os_gettime_ns(), video_output_get_total_frames(v), video_output_get_skipped_frames(v),
-							      extra, video_output_get_frame_rate(v));
+		LossMeter::Second sec;
+		bool cannot_convert = false;
+		if (it.canvas_path) {
+			if (!it.meter_settled) {
+				const int64_t first = it.first_usec;
+				if (first < 0)
+					return; // the file has no picture yet
+				it.meter.start_at((uint64_t)first * 1000ULL);
+				it.meter_settled = true;
+			}
+			CanvasCounters c;
+			if (!canvas_counters(it, c))
+				return;
+			sec = it.meter.update_canvas(c.now, c.total, c.skipped, c.late, c.fps, rate.divisor);
+		} else {
+			if (!it.tap || !it.tap->video())
+				return;
+			const TapStats st = it.tap->stats();
+			sec = it.meter.update_camera(st.used, st.lost, last);
+			cannot_convert = st.unconverted > it.unconverted0;
+		}
 		if (!sec.valid)
 			return;
 		bool now_losing;
 		{
 			std::lock_guard<std::mutex> lk(mx);
 			now_losing = it.loss.update(sec.lost, sec.due);
+			it.cannot_convert = cannot_convert;
 		}
-		if (!now_losing)
+		if (!now_losing || last)
 			return;
 		char pct[16];
 		std::snprintf(pct, sizeof(pct), "%.0f", it.loss.percent());
-		LOG(LOG_WARNING, "'%s' loses pictures: %s%% of the pictures of its file were not encoded so far; the processor is too slow", it.name.c_str(), pct);
+		LOG(LOG_WARNING, "'%s' loses pictures: %s%% of the pictures of its file were not encoded so far; %s", it.name.c_str(), pct, loss_cause(cannot_convert));
+		if (cannot_convert) { // another cause with another cure: said for each camera
+			report("PICTURES ARE LOST in the file of '" + it.name + "': " + loss_cause(true) + ", so its file repeats an old picture. Choose another video format (for example NV12 or YUY2) or another size in the properties of the camera, then press Stop now and Start now in the NTJ Capture settings.", Msg::LostPictures);
+			return;
+		}
 		if (loss_reported)
 			return; // one message for the whole recording; the status names every file
 		loss_reported = true;
 		std::string names;
 		for (auto &o : items)
-			if (o->loss.losing())
+			if (o->loss.losing() && !o->cannot_convert)
 				names += (names.empty() ? "'" : ", '") + o->name + "'";
 		report("PICTURES ARE LOST in the file of " + names + ": the processor is too slow for all the cameras. These files will jerk, and the picture that is missing cannot be brought back. To record fewer: untick some cameras in the NTJ Capture settings, then press Stop now and Start now (a changed tick counts from the next start).", Msg::LostPictures);
 	}
@@ -1103,6 +1277,7 @@ public:
 					why = "the disk is full";
 				else if (!(e && *e) && it.bytes >= 4000000000ULL)
 					why = "the file reached 4 GB, which a disk formatted as FAT32 cannot hold (use NTFS or exFAT)";
+				check_loss(it, true);
 				it.stopping = true;
 				it.stop_time = Clock::now();
 				set_state(it, ItemState::Ended, why);
@@ -1130,52 +1305,78 @@ public:
 		return n;
 	}
 
-	// The counters that the guard counts from. OBS's main video exists only while OBS streams or records; the mutex keeps
-	// OBS from resetting it under our hands (see g_state_mx). Returns false when there is nothing to look at.
-	bool read_counters(uint32_t &lagged, uint32_t &skipped, uint32_t &total)
+	// The counters that the guard counts from: the frames that OBS's drawing thread lagged (every stream needs them, also one of
+	// another plugin), and the frames that found no room in the encoder of each live stream. Returns false when nothing streams
+	// or records.
+	struct Counters {
+		uint32_t lagged = 0, total = 0;
+		SkippedOf skipped;
+	};
+	bool read_counters(Counters &c)
 	{
-		std::lock_guard<std::mutex> lk(g_state_mx);
-		if (!g_obs_streaming && !g_obs_recording)
-			return false;
-		lagged = obs_get_lagged_frames();
-		total = obs_get_total_frames();
-		video_t *main_video = obs_get_video();
-		skipped = main_video ? (uint32_t)video_output_get_skipped_frames(main_video) : 0;
-		return true;
+		bool live = false;
+		{
+			// OBS's main video exists only while OBS streams or records; the mutex keeps OBS from resetting it under our hands
+			// (see g_state_mx).
+			std::lock_guard<std::mutex> lk(g_state_mx);
+			if (g_obs_streaming || g_obs_recording) {
+				live = true;
+				if (video_t *v = obs_get_video())
+					c.skipped[v] = video_output_get_skipped_frames(v);
+			}
+		}
+		// The streams of other plugins (ntj-obs-vertical), which have a video of their own. OBS holds its list of outputs
+		// locked during the walk, so an output cannot be destroyed under our hands; it holds its encoder, and the owner frees the
+		// video only after the output.
+		struct Walk {
+			SkippedOf *skipped;
+			bool found = false;
+		} w{&c.skipped};
+		obs_enum_outputs(
+			[](void *p, obs_output_t *o) {
+				auto *w = (Walk *)p;
+				if (!(obs_output_get_flags(o) & OBS_OUTPUT_SERVICE) || !obs_output_active(o))
+					return true;
+				w->found = true;
+				obs_encoder_t *e = (obs_output_get_flags(o) & OBS_OUTPUT_ENCODED) ? obs_output_get_video_encoder(o) : nullptr;
+				if (video_t *v = e && obs_encoder_active(e) ? obs_encoder_video(e) : nullptr)
+					(*w->skipped)[v] = video_output_get_skipped_frames(v);
+				return true;
+			},
+			&w);
+		c.lagged = obs_get_lagged_frames();
+		c.total = obs_get_total_frames();
+		return live || w.found;
 	}
 
 	// Counts from now on, and notes the lag that OBS had on its own: a PC that draws in software lags a little without
 	// us, and the guard must not take that for something that the files caused.
 	void reset_guard_base()
 	{
-		uint32_t lagged = 0, skipped = 0, total = 0;
-		guard_base = read_counters(lagged, skipped, total);
-		if (!guard_base)
-			return;
-		last_lagged = lagged;
-		last_skipped = skipped;
-		if (total >= 600) // at least ten seconds of frames
-			lag_base_per_s = (double)lagged / (double)total * main_fps;
+		last = Counters();
+		guard_base = read_counters(last);
+		if (guard_base && last.total >= 600) // at least ten seconds of frames
+			lag_base_per_s = (double)last.lagged / (double)last.total * main_fps;
 	}
+
+	Counters last; // at the last look
 
 	void guard_step()
 	{
-		uint32_t lagged = 0, skipped = 0, total = 0;
-		if (!read_counters(lagged, skipped, total)) {
-			guard_base = false; // nothing to protect now; counts from the moment OBS starts again
+		Counters c;
+		if (!read_counters(c)) {
+			guard_base = false; // nothing to protect now; counts from the moment a stream or OBS's recording starts again
 			return;
 		}
 		if (!guard_base) {
 			guard_base = true;
-			last_lagged = lagged;
-			last_skipped = skipped;
+			last = c;
 			return;
 		}
 		// a counter that went back (OBS resets them) counts from zero
-		const uint32_t dl = lagged < last_lagged ? lagged : lagged - last_lagged;
-		const uint32_t ds = skipped < last_skipped ? skipped : skipped - last_skipped;
-		last_lagged = lagged;
-		last_skipped = skipped;
+		const uint32_t dl = c.lagged < last.lagged ? c.lagged : c.lagged - last.lagged;
+		const uint32_t ds = skipped_since(last.skipped, c.skipped);
+		last = c;
 		Guard::Load load = guard.classify(dl, ds, lag_base_per_s, main_fps);
 		if (cfg.debug_lag)
 			load = Guard::Load::Heavy == load ? load : Guard::Load::Bad;
@@ -1210,7 +1411,6 @@ public:
 			break;
 		case Guard::Action::GiveUp: {
 			std::string m = "The stream still lags although files were ended. The other files go on: the lag does not seem to come from them.";
-			LOG(LOG_WARNING, "%s", m.c_str());
 			notify_user(m, hold_on_air(Msg::Guard));
 			std::lock_guard<std::mutex> lk(mx);
 			note += (note.empty() ? "" : " ") + m;
@@ -1228,16 +1428,20 @@ public:
 			// Nothing was started: the sources are let go of, and the owner is told (he pressed the start, or OBS did).
 			LOG(LOG_WARNING, "not started: %s", disk_err.c_str());
 			end_message = disk_err;
+			if (slog)
+				slog->stop_listening();
 			for (auto &it : items) {
 				it->stopping = true;
 				release_item(*it);
 			}
-			notify_user(disk_err, hold_on_air(Msg::NothingRecorded));
+			notify_user(disk_err, hold_on_air(Msg::NothingRecorded), false);
 			ending = true;
 			finished = true;
 			return;
 		}
 		LOG(LOG_INFO, "recording into %s", dir.c_str());
+		if (slog)
+			slog->set_folder(dir);
 		const auto t_begin = Clock::now();
 		bool batch_done = false;
 		// OBS keeps the PC awake only for its own outputs. On this thread, which lives as long as the session.
@@ -1295,11 +1499,15 @@ public:
 					}
 			}
 			flush_report(false);
-			if (batch_done)
+			if (batch_done) {
 				write_times(false);
+				log_started();
+			}
 
 			if (now >= next_second) {
 				next_second = now + std::chrono::seconds(1);
+				if (slog)
+					slog->tick();
 				if (batch_done)
 					for (auto &it : items)
 						check_loss(*it);
@@ -1390,6 +1598,10 @@ public:
 	void teardown()
 	{
 		ending = true;
+		if (slog) {
+			slog->stop_listening();
+			log_started(); // a file whose first picture came after the last look is still in the log
+		}
 		mark_stop();
 		for (auto &it : items)
 			begin_stop(*it, "stopped");
@@ -1464,6 +1676,8 @@ public:
 		flush_report(true);
 		if (!abandoned) // a disk that hangs would hang this thread too
 			write_times(true);
+		if (slog)
+			slog->end(!abandoned);
 		std::string lost;
 		for (auto &it : items)
 			if ((it->state == ItemState::Failed || it->state == ItemState::Ended) && !it->reason.empty() && it->reason != "stopped")
@@ -1471,17 +1685,24 @@ public:
 		if (!lost.empty())
 			end_message += (end_message.empty() ? "" : "\n") + std::string("Not everything was recorded to the end:\n") + lost;
 		std::string pics;
+		bool slow = false;
 		for (auto &it : items) {
 			if (it->loss.ever() || it->loss.percent() >= 1.0) {
 				char pct[16];
 				std::snprintf(pct, sizeof(pct), "%.0f", it->loss.percent());
-				pics += "- " + it->name + ": " + pct + "% of the pictures were not encoded; the file repeats the picture before\n";
+				pics += "- " + it->name + ": " + pct + "% of the pictures were not encoded; the file repeats the picture before" +
+					(it->cannot_convert ? std::string(" (") + loss_cause(true) + ")" : "") + "\n";
+				slow = slow || !it->cannot_convert;
 			}
 		}
 		if (!pics.empty())
-			end_message += (end_message.empty() ? "" : "\n") + std::string("PICTURES WERE LOST (the processor was too slow):\n") + pics;
-		for (auto &it : items)
+			end_message += (end_message.empty() ? "" : "\n") + std::string(slow ? "PICTURES WERE LOST (the processor was too slow):\n" : "PICTURES WERE LOST:\n") + pics;
+		for (auto &it : items) {
 			LOG(LOG_INFO, "'%s': %s", it->name.c_str(), state_text(it->state, it->bytes, it->reason).c_str());
+			if (it->loss.slots()) // always, also 0: a file that jerks can then be told from a camera that sends unevenly
+				LOG(LOG_INFO, "'%s': pictures lost: %llu of %llu", it->name.c_str(), (unsigned long long)it->loss.lost(),
+				    (unsigned long long)it->loss.slots());
+		}
 		LOG(LOG_INFO, "session ended");
 	}
 };
@@ -1558,14 +1779,12 @@ std::string start(const Config &config, const std::string &base_dir)
 	for (auto &o : g_old)
 		is_stuck = is_stuck || stuck(*o);
 	if (g_given_up.load() > 0) {
-		LOG(LOG_WARNING, "not started: a file of the last recording has not finished yet, the disk does not answer");
 		return "The files of the last recording are still being finished: the disk does not answer. Nothing was started, because OBS could freeze while it makes the new folder. Try again when the disk is back.";
 	}
 	// A session that stop_and_wait gave up on and whose thread has not ended: it hangs (on the disk), and a new folder would hang too.
 	for (Session *l : g_lost)
 		is_stuck = is_stuck || !l->finished;
 	if (is_stuck || finishing >= 3) {
-		LOG(LOG_WARNING, "not started: the files of the last recording are still being finished");
 		return "The files of the last recording are still being finished. Try again in a moment.";
 	}
 	g_last_message.clear();
@@ -1574,9 +1793,9 @@ std::string start(const Config &config, const std::string &base_dir)
 	if (!err.empty()) {
 		for (auto &it : s->items)
 			s->release_item(*it);
-		LOG(LOG_WARNING, "not started: %s", err.c_str());
 		return err;
 	}
+	s->log_begin();
 	if (g_session)
 		g_old.push_back(std::move(g_session));
 	Session *raw = s.get();
@@ -1629,6 +1848,20 @@ void stop_and_wait(int timeout_ms)
 	g_old.clear();
 }
 
+// After this the watch does not touch libobs any more, which OBS frees next.
+void stop_box_watch()
+{
+	std::thread t;
+	{
+		std::lock_guard<std::mutex> lk(g_box_mx);
+		g_watch_quit = true;
+		t = std::move(g_watch);
+	}
+	g_watch_cv.notify_all();
+	if (t.joinable())
+		t.join();
+}
+
 void begin_shutdown(const std::string &unshown_path)
 {
 	{
@@ -1636,6 +1869,7 @@ void begin_shutdown(const std::string &unshown_path)
 		g_closing = true;
 		g_use_cv.wait_for(lk, std::chrono::seconds(3), [] { return g_in_obs == 0; });
 	}
+	stop_box_watch();
 	std::lock_guard<std::mutex> lk(g_box_mx);
 	g_unshown_path = unshown_path;
 	const std::string waiting = g_boxes.drain();
@@ -1646,7 +1880,8 @@ void begin_shutdown(const std::string &unshown_path)
 	const size_t cut = unshown_path.find_last_of("/\\");
 	if (cut != std::string::npos)
 		os_mkdirs(unshown_path.substr(0, cut).c_str());
-	os_quick_write_utf8_file(unshown_path.c_str(), g_unshown_text.data(), g_unshown_text.size(), false);
+	if (!replace_file(unshown_path, g_unshown_text, false))
+		LOG(LOG_WARNING, "the messages that were not shown yet cannot be kept for the next start (disk full?): %s", g_unshown_text.c_str());
 }
 
 bool active()
@@ -1658,12 +1893,9 @@ bool active()
 
 void set_obs_outputs(bool streaming, bool recording)
 {
-	std::unique_lock<std::mutex> lk(g_state_mx);
+	std::lock_guard<std::mutex> lk(g_state_mx);
 	g_obs_streaming = streaming;
 	g_obs_recording = recording;
-	lk.unlock();
-	if (!streaming)
-		release_held_boxes();
 }
 
 void get_obs_outputs(bool &streaming, bool &recording)
@@ -1679,9 +1911,9 @@ void set_message(const std::string &text)
 	g_last_message = text;
 }
 
-void notify(const std::string &text, bool answers_owner)
+void notify(const std::string &text, bool answers_owner, bool in_log)
 {
-	notify_user(text, !answers_owner);
+	notify_user(text, !answers_owner, !in_log);
 }
 
 // Losing pictures now: only while the file records. A file that ended (the guard, a full disk) keeps its flag, and must not
@@ -1744,7 +1976,7 @@ std::string status()
 		if (!s.note.empty())
 			t += s.note + "\n";
 		for (auto &it : s.items)
-			if (losing_now(*it)) {
+			if (losing_now(*it) && !it->cannot_convert) {
 				t += "PICTURES ARE LOST: the processor is too slow for all these files. Untick some cameras, then Stop now and Start now.\n";
 				break;
 			}
@@ -1754,7 +1986,7 @@ std::string status()
 			t += it->name + ": " + state_text(it->state, it->bytes, it->reason) +
 			     (it->state == ItemState::Recording && !it->encoder.empty() ? " [" + it->encoder + "]" : "") +
 			     (it->silent ? " - NO PICTURE from the camera since " + it->silent_since : "") +
-			     (losing_now(*it) ? std::string(" - PICTURES ARE LOST (") + pct + "% so far): the processor is too slow"
+			     (losing_now(*it) ? std::string(" - PICTURES ARE LOST (") + pct + "% so far): " + loss_cause(it->cannot_convert)
 				: it->loss.ever() ? std::string(" - pictures were lost earlier (") + pct + "% in all)" : "") + "\n";
 		}
 	}

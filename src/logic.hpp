@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,10 @@ Size fit_size(uint32_t w, uint32_t h, uint32_t limit);
 // The same rule without the gate on the size of the source (w and h at least 2; at least 2 x 2 comes out). For the camera tap,
 // which has to take every picture a camera sends.
 Size fit_size_any(uint32_t w, uint32_t h, uint32_t limit);
+// The size of a camera picture inside a file of the size `out`, centred, with bars when the shape is another. A
+// difference that is only the rounding of the file to even numbers (1366x768 in 1280x720: 2 pixels) makes no bar: the picture
+// is stretched by it, so that no black line shows at one edge.
+Size fit_inside(uint32_t w, uint32_t h, Size out);
 
 struct Rate {
 	uint32_t num = 30, den = 1;
@@ -127,6 +132,12 @@ private:
 	bool half_ = false, full_seen_ = false, sticky_ = false, gave_up_ = false;
 };
 
+// Frames that found no room in the encoders of the live streams (OBS's own and those of other plugins), read once a second. The
+// key names the video that a stream's encoder reads. Only a video that was there at the last look counts: the figure of a new one
+// is from before we looked. A figure that went back was reset and counts from zero.
+using SkippedOf = std::map<const void *, uint32_t>;
+uint32_t skipped_since(const SkippedOf &last, const SkippedOf &now);
+
 // Pictures that an encoder had no room for. x264 that cannot keep up makes the file repeat the old picture instead; OBS and
 // the stream notice nothing. One call per second for each file with the pictures lost and the pictures due in that second.
 // A second is lossy when 5 percent or more were lost; three net lossy seconds make the file "losing", and it stays so until
@@ -151,27 +162,72 @@ private:
 	bool losing_ = false, ever_ = false;
 };
 
-// What one second of a file lost, measured against the clock and not against what the encoder got through (an encoder that
-// falls behind gets through fewer and fewer pictures, which would make the worst overload look like "nothing was due").
-// Fed once a second with the clock, the counters of the file's video_t (`total`: slots handled, `skipped`: slots that the
-// encoder had no room for) and `extra`, a counter of pictures lost somewhere else that never reach the video_t: the tap's
-// replaced pictures for a camera, OBS's lagged frames for a canvas (a canvas is drawn by the thread that lags, and OBS
-// writes the old picture again). Lost in a second = max(skipped, growth of the backlog) + extra, where the backlog is the
-// pictures due by the clock that the video_t has not handled yet (a small slack is allowed, the phase of the two clocks).
+// Pictures of a canvas file for which OBS drew nothing new, because its thread lagged. Told at every draw of the canvas with OBS's
+// frame counter, which moves on by more than one after a lag. Not the lagged frames themselves: a file of 30 pictures from an OBS
+// at 60 takes every second frame, so OBS can lag every second frame and the file still has all its pictures.
+class LateDraws {
+public:
+	void drawn(uint64_t obs_frame, uint32_t divisor)
+	{
+		const uint64_t picture = obs_frame / (divisor ? divisor : 1);
+		if (have_ && picture > last_ + 1)
+			late_ += picture - last_ - 1;
+		have_ = true;
+		last_ = picture;
+	}
+	uint64_t late() const { return late_; }
+
+private:
+	bool have_ = false;
+	uint64_t last_ = 0, late_ = 0;
+};
+
+// What a second of a file lost. Two kinds of files, two ways to know it, and each picture is counted once.
+//
+// A camera file (update_camera): the tap knows it exactly. It counts the camera's pictures that the file needed (`used`, on
+// OBS's video thread, so an encoder that falls behind does not make this number smaller) and the ones of them that are not in
+// the file (`lost`), at the moment they are lost. The counters of the video_t are not used here: they count the repeats that
+// find no room as well, which cost no picture, and they count a loss again, seconds later, when the encoder gets through it.
+//
+// A canvas file (update_canvas): OBS writes the pictures, so only the counters of the video_t are there (`total`: slots
+// handled, `skipped`: slots that found no room, counted when the encoder gets to them) and `late`, the pictures of the file
+// that OBS's drawing thread drew no new picture for because it lagged (LateDraws). The pictures due come from the clock and not
+// from what the encoder got through (the worst overload would look like "nothing was due"). A backlog (due and not handled yet)
+// that is longer than the queue of the video_t holds slots that found no room and will be counted as skipped later: it is
+// counted now, and not again then. A backlog that fits into the queue is only late, not lost.
+// The video_t runs at the rate of OBS (`fps`), the file takes every `divisor`-th slot. Slots without room are counted as one
+// picture for each `divisor` of them; that is a little too many when the encoder is just barely too slow (a single slot without
+// room between two others costs a file of half the rate no picture).
 class LossMeter {
 public:
-	static constexpr double kSlackFrames = 2.0;
+	static constexpr double kQueueFrames = 6.0 + 2.0; // cache_size of the video_t of a canvas (obs.c of libobs), and the phase of the clocks
+	static constexpr uint64_t kMinPictures = 10;      // LossWatch::kMinSlots: a slow camera is looked at over several seconds
 	struct Second {
-		bool valid = false; // false on the first look, and when a counter went back (it is read again from here)
+		bool valid = false; // false on the first look, when a counter went back (it is read again from here), and too few pictures
 		uint64_t lost = 0, due = 0;
 	};
-	Second update(uint64_t now_ns, uint64_t total, uint64_t skipped, uint64_t extra, double fps);
+	// The counters when the file starts. Without it the first look only notes them, and what it lost before that is not counted.
+	void start_camera(uint64_t used, uint64_t lost);
+	void start_canvas(uint64_t now_ns, uint64_t total, uint64_t skipped, uint64_t late);
+	// A canvas file whose first picture came after start_canvas: the pictures due are counted from its time.
+	void start_at(uint64_t first_picture_ns);
+	// `last`: the file stops, so a few pictures that are not enough for a look of their own are counted too.
+	Second update_camera(uint64_t used, uint64_t lost, bool last = false);
+	Second update_canvas(uint64_t now_ns, uint64_t total, uint64_t skipped, uint64_t late, double fps, uint32_t divisor);
 
 private:
 	bool primed_ = false;
-	uint64_t t0_ = 0, total0_ = 0, skipped_ = 0, extra_ = 0, total_ = 0, due_ = 0;
-	double deficit_ = 0;
+	uint64_t used_ = 0, lost_ = 0; // camera
+	uint64_t t0_ = 0, total0_ = 0, skipped0_ = 0, late0_ = 0, total_ = 0, skipped_ = 0, late_ = 0, due_ = 0; // canvas
+	double late_seen_ = 0;   // late pictures up to the last look at which the backlog fitted into the queue
+	double counted_ = 0;     // lost since the first look, as far as it was reported
 };
+
+// Why pictures are lost, for the status and the messages.
+inline const char *loss_cause(bool cannot_convert)
+{
+	return cannot_convert ? "OBS cannot convert the pictures of this camera" : "the processor is too slow";
+}
 
 // Which texts wait while OBS streams. A text that says that a camera file is not being written at all (a start that failed)
 // is never held: the owner must see it while he can still do something. What is lost later (a file that ended, lost

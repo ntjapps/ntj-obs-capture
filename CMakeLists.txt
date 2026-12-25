@@ -42,7 +42,7 @@ if(WIN32)
   target_link_libraries(doctor_core PUBLIC advapi32)
 endif()
 
-add_library(ntj_capture_core STATIC src/logic.cpp src/pacing.cpp src/scale_kernels.cpp src/scale_packed.cpp src/doctor_section.cpp)
+add_library(ntj_capture_core STATIC src/logic.cpp src/pacing.cpp src/scale_kernels.cpp src/scale_packed.cpp src/doctor_section.cpp src/switch_log.cpp src/safe_file.cpp)
 target_include_directories(ntj_capture_core PUBLIC src)
 target_compile_options(ntj_capture_core PRIVATE -Wall -Wextra)
 target_link_libraries(ntj_capture_core PUBLIC Threads::Threads doctor_core)
@@ -57,6 +57,10 @@ if(NTJ_BUILD_TESTS)
   target_compile_options(packed_tests PRIVATE -Wall -Wextra)
   target_link_libraries(packed_tests PRIVATE ntj_capture_core)
   add_test(NAME packed_tests COMMAND packed_tests)
+  add_executable(switch_log_test tests/switch_log_test.cpp)
+  target_compile_options(switch_log_test PRIVATE -Wall -Wextra)
+  target_link_libraries(switch_log_test PRIVATE ntj_capture_core)
+  add_test(NAME switch_log_test COMMAND switch_log_test)
 endif()
 
 if(NTJ_BUILD_PLUGIN OR NTJ_BUILD_HEADLESS_TEST)
@@ -98,6 +102,7 @@ if(NTJ_BUILD_PLUGIN)
     src/settings.cpp
     src/own_sound.cpp
     src/frame_tap.cpp
+    src/switch_log_obs.cpp
     src/doctor_provider.cpp)
   set_target_properties(ntj-obs-capture PROPERTIES PREFIX "")
   target_include_directories(ntj-obs-capture PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
@@ -144,13 +149,24 @@ if(NTJ_BUILD_HEADLESS_TEST)
   target_compile_options(obs_bench PRIVATE -Wall -Wextra)
   target_link_libraries(obs_bench PUBLIC obs_for_plugin ${X11_LIBRARY} Threads::Threads)
 
-  add_executable(headless_test tests/headless_test.cpp)
+  add_executable(headless_test tests/headless_test.cpp tests/scaler_stub.cpp)
   target_compile_options(headless_test PRIVATE -Wall -Wextra)
-  target_link_libraries(headless_test PRIVATE ntj_capture_core obs_bench fake_frontend)
+  target_link_libraries(headless_test PRIVATE ntj_capture_core obs_bench fake_frontend ${CMAKE_DL_LIBS})
 
-  add_executable(tap_test tests/tap_test.cpp src/frame_tap.cpp)
+  # The part of the switching log that listens to OBS, in a real libobs (no window; the frontend is the stand-in).
+  add_executable(switch_log_obs_test tests/switch_log_obs_test.cpp src/switch_log_obs.cpp)
+  target_include_directories(switch_log_obs_test PRIVATE src tests)
+  target_compile_options(switch_log_obs_test PRIVATE -Wall -Wextra)
+  target_link_libraries(switch_log_obs_test PRIVATE ntj_capture_core obs_bench fake_frontend)
+
+  # The real plugin with the switching log, in a real libobs: cuts, Studio Mode, the pictures of the files, a crash, the cost.
+  add_executable(switch_log_e2e_test tests/switch_log_e2e_test.cpp)
+  target_compile_options(switch_log_e2e_test PRIVATE -Wall -Wextra)
+  target_link_libraries(switch_log_e2e_test PRIVATE obs_bench fake_frontend)
+
+  add_executable(tap_test tests/tap_test.cpp tests/scaler_stub.cpp src/frame_tap.cpp)
   target_include_directories(tap_test PRIVATE src)
   # GCC 15 at -O3 cannot see that Plane[4] is filled before it is read in tests/tap_test.cpp (make_base)
   target_compile_options(tap_test PRIVATE -Wall -Wextra -Wno-error=maybe-uninitialized)
-  target_link_libraries(tap_test PRIVATE ntj_capture_core obs_bench)
+  target_link_libraries(tap_test PRIVATE ntj_capture_core obs_bench ${CMAKE_DL_LIBS})
 endif()

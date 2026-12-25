@@ -1,5 +1,9 @@
 // Unit tests of everything that needs no libobs.
 #include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <functional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -7,9 +11,14 @@
 #include <cstring>
 #include <random>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include "../src/doctor/section.hpp"
 #include "../src/doctor_section.hpp"
 #include "../src/logic.hpp"
+#include "../src/pacing.hpp"
+#include "../src/safe_file.hpp"
 #include "../src/scale_kernels.hpp"
 #include "../src/sound_window.hpp"
 #include "check.hpp"
@@ -144,6 +153,25 @@ static void sizes_short_side()
 	CHECK(fit_size_any(1, 1, 720) == (Size{2, 2}));
 	CHECK(fit_size_any(16, 9, 720) == (Size{16, 8}));
 	CHECK(!fit_size(100000, 100, 720).ok() && !fit_size(16, 9, 720).ok());
+
+	// The picture inside its own file: no bar of 2 pixels from the rounding (these three had one)
+	const Size odd[] = {{1366, 768}, {1920, 1088}, {2340, 1080}};
+	for (const Size &c : odd)
+		CHECK(fit_inside(c.w, c.h, fit_size(c.w, c.h, 720)) == fit_size(c.w, c.h, 720));
+	int bars = 0;
+	for (uint32_t w = 64; w <= 4096; w += 7)
+		for (uint32_t h = 64; h <= 2400; h += 5) {
+			const Size file = fit_size_any(w, h, 720);
+			if (file.w >= 64 && file.h >= 64) // (a strip of a few pixels is cut to an even size that has another shape)
+				bars += !(fit_inside(w, h, file) == file);
+		}
+	CHECK_EQ(bars, 0);
+	// another shape than the file still gets its bars, and nothing is ever bigger than the file
+	CHECK(fit_inside(1080, 1920, Size{1280, 720}) == (Size{404, 720}));
+	CHECK(fit_inside(1920, 1080, Size{720, 1280}) == (Size{720, 404}));
+	CHECK(fit_inside(960, 720, Size{1280, 720}) == (Size{960, 720}));
+	CHECK(fit_inside(1280, 714, Size{1280, 720}) == (Size{1280, 714}));
+	CHECK(fit_inside(0, 0, Size{1280, 720}) == (Size{1280, 720}));
 }
 
 static void rates()
@@ -793,24 +821,171 @@ static void loss_watch()
 	CHECK(does_not_fit(6, 100) && !does_not_fit(5, 100) && !does_not_fit(0, 0) && does_not_fit(80, 100));
 }
 
-static void loss_meter()
+// Plays a camera to OBS and to the pacer without OBS: OBS ticks at 60, `late(i)` ticks are lost after tick i, and only the newest
+// picture is handed over (as OBS does for a USB camera). `woken_late`: OBS's thread was not busy but woken late, so its counter of
+// lagged frames moves only after the picture was handed over.
+struct Handover {
+	uint64_t lost = 0, taken = 0, sent = 0;
+	Handover(double cam_fps, uint32_t file_fps, double seconds, const std::function<uint32_t(int)> &late,
+		 const std::function<bool(uint64_t)> &sends = [](uint64_t) { return true; }, uint32_t unit = 1, bool woken_late = false)
+	{
+		const uint64_t s = 1000000000ULL, tick = s / 60;
+		Pacer pacer(file_fps, 1, tick);
+		pacer.set_unit(unit);
+		HandoverLoss h(pacer.slot_ns(), tick);
+		uint64_t now = s, lagged = 0, last_ts = 0, n = 0;
+		for (int i = 0; now < s + (uint64_t)(seconds * 1e9); i++) {
+			const uint32_t skip = late(i);
+			const uint32_t behind = woken_late ? skip : 0;
+			if (!woken_late)
+				lagged += skip;
+			struct After { // whatever happens to the picture, OBS counts at the end of the frame
+				uint64_t &counter;
+				uint32_t n;
+				~After() { counter += n; }
+			} after{lagged, behind};
+			now += (1 + skip) * tick;
+			uint64_t newest = 0;
+			for (; s + (uint64_t)((double)n * 1e9 / cam_fps) <= now; n++)
+				if (sends(n)) {
+					newest = s + (uint64_t)((double)n * 1e9 / cam_fps);
+					sent++;
+				}
+			if (!newest || newest == last_ts)
+				continue;
+			last_ts = newest;
+			const Pacer::Slots p = pacer.picture(newest, now);
+			h.received(newest, lagged, behind);
+			if (p.count) {
+				taken++;
+				lost += h.taken(newest, lagged, behind, p.missed, unit);
+			}
+			pacer.repeat(now);
+		}
+	}
+};
+
+static void handover_loss()
+{
+	auto never = [](int) { return 0u; };
+	for (double fps : {30.0, 30.3, 29.7, 25.0, 24.0, 15.0, 10.0, 60.0, 59.94}) // OBS is on time: nothing is lost, whatever the camera sends
+		CHECK_EQ(Handover(fps, 30, 20, never).lost, (uint64_t)0);
+	CHECK_EQ(Handover(30, 60, 20, never).lost, (uint64_t)0); // every second window of the file stays empty
+
+	auto one_now_and_then = [](int i) { return i % 60 == 59 ? 1u : 0u; }; // one lagged frame a second costs a camera of 30 almost nothing
+	CHECK(Handover(30, 30, 20, one_now_and_then).lost <= 20);
+	for (double fps : {15.0, 10.0})
+		CHECK_EQ(Handover(fps, 30, 20, one_now_and_then).lost, (uint64_t)0);
+
+	// after a second in which it was on time OBS needs 5 frames for each one (12 a second): 30 are sent, 12 come
+	auto slow = [](int i) { return i < 60 ? 0u : 4u; };
+	for (double fps : {30.0, 60.0}) {
+		const Handover h(fps, 30, 20, slow);
+		const double missing = 600.0 - (double)h.taken;
+		std::printf("  camera %.0f, OBS at 12 a second: %llu pictures in the file, %.0f missing, counted %llu\n", fps, (unsigned long long)h.taken, missing,
+			    (unsigned long long)h.lost);
+		CHECK(missing >= 300 && std::fabs((double)h.lost - missing) <= 0.05 * missing);
+	}
+	{
+		// Other programs take the processors and OBS's thread is woken late, ten times a second for 3 frames, after a second in
+		// which it was on time: about 190 of the 600 pictures are lost, and OBS's counter does not say so at the time.
+		auto starved = [](int i) { return i < 60 || i % 4 ? 0u : 3u; };
+		const Handover h(30, 30, 20, starved, [](uint64_t) { return true; }, 1, true);
+		const double missing = 600.0 - (double)h.taken;
+		std::printf("  camera 30, OBS woken late: %llu pictures in the file, %.0f missing, counted %llu\n", (unsigned long long)h.taken, missing,
+			    (unsigned long long)h.lost);
+		CHECK(missing >= 100 && std::fabs((double)h.lost - missing) <= 0.1 * missing);
+		// cameras that send less, or stop for a moment: only what OBS threw away
+		CHECK(Handover(10, 30, 20, starved, [](uint64_t) { return true; }, 1, true).lost <= 10);
+		CHECK_EQ(Handover(30, 30, 20, never, [](uint64_t n) { return n % 30 < 18; }, 1, true).lost, (uint64_t)0);
+	}
+	{
+		const Handover h(10, 30, 20, slow); // this camera sends fewer than OBS takes: nothing is lost, although windows are empty and OBS lags
+		CHECK(h.lost <= h.sent / 20);
+	}
+	{
+		// a camera that stops for 0.4 s every second, while OBS lags a frame now and then: its own gaps are not lost pictures
+		auto gaps = [](uint64_t n) { return n % 30 < 18; };
+		CHECK_EQ(Handover(30, 30, 20, never, gaps).lost, (uint64_t)0);
+		CHECK(Handover(30, 30, 20, one_now_and_then, gaps).lost <= 20);
+	}
+	CHECK_EQ(Handover(30, 30, 20, never, [](uint64_t) { return true; }, 2).lost, (uint64_t)0); // the half rate of the guard is no loss
+}
+
+static void loss_meter_camera()
+{
+	{
+		LossMeter m; // nothing lost, whatever the rate of the camera is
+		CHECK(!m.update_camera(100, 3).valid); // the first look only notes the counters
+		for (int i = 1; i <= 10; i++) {
+			LossMeter::Second r = m.update_camera(100 + 30 * i, 3);
+			CHECK(r.valid && r.lost == 0 && r.due == 30);
+		}
+		CHECK(m.update_camera(415, 3).due == 15);
+	}
+	{
+		LossMeter m; // the heaviest overload is flagged, and the figure is the one of the pictures
+		LossWatch w;
+		m.update_camera(0, 0);
+		for (int i = 1; i <= 5; i++) {
+			LossMeter::Second r = m.update_camera(30 * i, 24 * i);
+			CHECK(r.valid && r.lost == 24 && r.due == 30);
+			w.update(r.lost, r.due);
+		}
+		CHECK(w.losing() && std::fabs(w.percent() - 80.0) < 0.01);
+	}
+	{
+		LossMeter m; // a slow camera (3 pictures a second): looked at over several seconds, and nothing is forgotten meanwhile
+		LossWatch w;
+		m.update_camera(0, 0);
+		int looks = 0;
+		for (int i = 1; i <= 16; i++) {
+			LossMeter::Second r = m.update_camera(3 * i, 2 * i);
+			if (r.valid) {
+				looks++;
+				CHECK(r.due == 12 && r.lost == 8);
+				w.update(r.lost, r.due);
+			}
+		}
+		CHECK_EQ(looks, 4);
+		CHECK(w.losing());
+	}
+	{
+		LossMeter m; // a camera that sends nothing: no second at all, neither good nor bad
+		m.update_camera(50, 0);
+		for (int i = 0; i < 20; i++)
+			CHECK(!m.update_camera(50, 0).valid);
+	}
+	{
+		LossMeter m; // lost just after the look at which it was needed: reported with the next one, never more than was due
+		m.update_camera(0, 0);
+		LossMeter::Second r = m.update_camera(10, 12);
+		CHECK(r.valid && r.lost == 10);
+		r = m.update_camera(40, 12);
+		CHECK(r.valid && r.lost == 2);
+		CHECK(!m.update_camera(5, 0).valid); // another tap: read again from there
+		CHECK(m.update_camera(35, 0).lost == 0);
+	}
+}
+
+static void loss_meter_canvas()
 {
 	const uint64_t s = 1000000000ULL;
 	{
 		LossMeter m; // a file that keeps up with the clock: nothing is lost, also with the phase of the two clocks
-		CHECK(!m.update(0, 0, 0, 0, 30).valid); // the first look only notes the counters
+		CHECK(!m.update_canvas(0, 0, 0, 0, 30, 1).valid); // the first look only notes the counters
 		for (int i = 1; i <= 20; i++) {
-			LossMeter::Second r = m.update(i * s + 10000000ULL * (i % 3), (uint64_t)(30 * i) - (i % 2), 0, 0, 30);
+			LossMeter::Second r = m.update_canvas(i * s + 10000000ULL * (i % 3), (uint64_t)(30 * i) - (i % 2), 0, 0, 30, 1);
 			CHECK(r.valid && r.lost == 0 && r.due >= 29 && r.due <= 31);
 		}
 	}
 	{
-		LossMeter m; // the encoder falls behind the clock: it gets through 6 pictures a second where 30 are due. The old figure
-		m.update(0, 100, 0, 0, 30); // (what it got through) was below the minimum then, and the heaviest overload said nothing
+		LossMeter m; // the encoder falls behind the clock: it gets through 6 pictures a second where 30 are due. What it got
+		m.update_canvas(0, 100, 0, 0, 30, 1); // through alone would be below the minimum, and the heaviest overload would say nothing
 		LossWatch w;
 		bool flagged = false;
 		for (int i = 1; i <= 6; i++) {
-			LossMeter::Second r = m.update(i * s, 100 + 6 * i, 0, 0, 30);
+			LossMeter::Second r = m.update_canvas(i * s, 100 + 6 * i, 0, 0, 30, 1);
 			CHECK(r.valid && r.due >= 29 && r.due <= 31);
 			flagged = flagged || w.update(r.lost, r.due);
 			CHECK(i == 1 || r.lost >= 20);
@@ -818,41 +993,206 @@ static void loss_meter()
 		CHECK(flagged && w.losing() && w.percent() > 60.0);
 	}
 	{
-		LossMeter m; // pictures the video_t skipped count, once even when they are also behind in the backlog
-		m.update(0, 0, 0, 0, 30);
-		LossMeter::Second r = m.update(s, 20, 12, 0, 30);
-		CHECK(r.valid && r.lost >= 12 && r.lost <= 12 + 1);
-		LossMeter n;
-		n.update(0, 0, 0, 0, 30);
-		r = n.update(s, 30, 9, 0, 30);
-		CHECK(r.lost == 9);
+		LossMeter m; // late, not lost: the pictures that wait in the queue of the video_t (up to 6) come into the file
+		m.update_canvas(0, 0, 0, 0, 30, 1);
+		CHECK(m.update_canvas(s, 24, 0, 0, 30, 1).lost == 0);
+		CHECK(m.update_canvas(2 * s, 60, 0, 0, 30, 1).lost == 0);
+		CHECK(m.update_canvas(3 * s, 83, 0, 0, 30, 1).lost == 0);
+		CHECK(m.update_canvas(4 * s, 120, 0, 0, 30, 1).lost == 0);
 	}
 	{
-		LossMeter m; // pictures that never reach the video_t: replaced by the tap's worker, or lagged by OBS for a canvas
-		m.update(0, 0, 0, 0, 60);
-		LossMeter::Second r = m.update(s, 60, 0, 28, 60);
+		// The encoder stands still for 2 seconds and catches up in the next one. 60 pictures were due, 6 (and 2 for the phase)
+		// had room, 52 are lost. OBS counts them as skipped only when the encoder gets to them: they are not counted again then.
+		LossMeter m;
+		m.update_canvas(0, 0, 0, 0, 30, 1);
+		uint64_t lost = m.update_canvas(s, 0, 0, 0, 30, 1).lost;
+		CHECK_EQ(lost, (uint64_t)22);
+		lost += m.update_canvas(2 * s, 0, 0, 0, 30, 1).lost;
+		CHECK_EQ(lost, (uint64_t)52);
+		lost += m.update_canvas(3 * s, 90, 52, 0, 30, 1).lost;
+		lost += m.update_canvas(4 * s, 120, 52, 0, 30, 1).lost;
+		CHECK_EQ(lost, (uint64_t)52);
+		lost += m.update_canvas(5 * s, 150, 61, 0, 30, 1).lost; // a new loss after it counts again
+		CHECK_EQ(lost, (uint64_t)61);
+	}
+	{
+		LossMeter m; // skipped pictures of an encoder that is not behind the clock
+		m.update_canvas(0, 0, 0, 0, 30, 1);
+		CHECK(m.update_canvas(s, 30, 9, 0, 30, 1).lost == 9);
+	}
+	{
+		LossMeter m; // frames that OBS lagged never reach the video_t
+		m.update_canvas(0, 0, 0, 0, 60, 1);
+		LossMeter::Second r = m.update_canvas(s, 60, 0, 28, 60, 1);
 		CHECK(r.valid && r.lost == 28 && r.due == 60);
-		r = m.update(2 * s, 120, 0, 28, 60);
+		r = m.update_canvas(2 * s, 120, 0, 28, 60, 1);
 		CHECK(r.lost == 0);
-		r = m.update(3 * s, 180, 0, 500, 60); // never more than was due
+		r = m.update_canvas(3 * s, 180, 0, 500, 60, 1); // never more than was due
 		CHECK(r.lost == 60);
 	}
 	{
+		LossMeter m; // OBS's drawing thread stands still for half a second: 30 frames due, written late as one with 29 repeats
+		m.update_canvas(0, 0, 0, 0, 60, 1);
+		uint64_t lost = m.update_canvas(s, 30, 0, 0, 60, 1).lost; // before the stop has ended: only the backlog shows it
+		lost += m.update_canvas(2 * s, 120, 0, 29, 60, 1).lost;
+		lost += m.update_canvas(3 * s, 180, 0, 29, 60, 1).lost;
+		CHECK_EQ(lost, (uint64_t)29);
+	}
+	{
 		LossMeter m; // a counter that went back (OBS reset it): read again from there, nothing invented
-		m.update(0, 500, 5, 5, 30);
-		CHECK(m.update(s, 530, 5, 5, 30).valid);
-		CHECK(!m.update(2 * s, 10, 0, 0, 30).valid);
-		LossMeter::Second r = m.update(3 * s, 40, 0, 0, 30);
+		m.update_canvas(0, 500, 5, 5, 30, 1);
+		CHECK(m.update_canvas(s, 530, 5, 5, 30, 1).valid);
+		CHECK(!m.update_canvas(2 * s, 10, 0, 0, 30, 1).valid);
+		LossMeter::Second r = m.update_canvas(3 * s, 40, 0, 0, 30, 1);
 		CHECK(r.valid && r.lost == 0);
-		CHECK(!m.update(4 * s, 70, 0, 0, 0).valid); // no rate known
+		CHECK(!m.update_canvas(4 * s, 70, 0, 0, 0, 1).valid); // no rate known
 	}
 	{
 		LossMeter m; // the encoder catches up again: the backlog that shrinks is not a loss
-		m.update(0, 0, 0, 0, 30);
-		CHECK(m.update(s, 10, 0, 0, 30).lost > 0);
-		CHECK(m.update(2 * s, 70, 0, 0, 30).lost == 0);
-		CHECK(m.update(3 * s, 100, 0, 0, 30).lost == 0);
+		m.update_canvas(0, 0, 0, 0, 30, 1);
+		CHECK(m.update_canvas(s, 10, 0, 0, 30, 1).lost > 0);
+		CHECK(m.update_canvas(2 * s, 70, 0, 0, 30, 1).lost == 0);
+		CHECK(m.update_canvas(3 * s, 100, 0, 0, 30, 1).lost == 0);
 	}
+	{
+		LossMeter m; // OBS at 60, a file of 30: everything is in pictures of the file
+		m.update_canvas(0, 0, 0, 0, 60, 2);
+		LossMeter::Second r = m.update_canvas(s, 60, 0, 0, 60, 2);
+		CHECK(r.valid && r.lost == 0 && r.due == 30);
+		r = m.update_canvas(2 * s, 120, 0, 15, 60, 2); // half of the pictures were not drawn
+		CHECK(r.lost == 15 && r.due == 30);
+		r = m.update_canvas(3 * s, 180, 20, 15, 60, 2); // 20 slots without room are 10 pictures
+		CHECK(r.lost == 10 && r.due == 30);
+	}
+}
+
+// The first and the last second of a file: the meter gets the counters of the moment when the file starts, and looks once more when
+// it stops. Without that about two seconds of each file were not counted, and a loss in them was "0 lost".
+static void loss_meter_whole_file()
+{
+	const uint64_t s = 1000000000ULL;
+	{
+		LossMeter m; // 10 of the first 30 pictures are lost while the encoders open; a file of 3.3 s
+		LossWatch w;
+		m.start_camera(1000, 7);
+		auto look = [&](uint64_t used, uint64_t lost, bool last) {
+			const LossMeter::Second r = m.update_camera(used, lost, last);
+			if (r.valid)
+				w.update(r.lost, r.due);
+		};
+		look(1030, 17, false);
+		look(1060, 17, false);
+		look(1090, 17, false);
+		look(1099, 19, true); // the last look has only 9 pictures, 2 of them lost
+		CHECK_EQ(w.slots(), (uint64_t)99);
+		CHECK_EQ(w.lost(), (uint64_t)12);
+	}
+	{
+		LossMeter m; // nothing came since the last look: nothing to say, also at the end
+		m.start_camera(10, 0);
+		CHECK(!m.update_camera(10, 0, true).valid);
+		CHECK(!m.update_camera(15, 0).valid); // not the last look: too few, kept for the next one
+		CHECK(m.update_camera(15, 0, true).due == 5);
+	}
+	{
+		// A canvas: the file is started at 0, OBS draws it for the first time after half a second (30 slots at 60). That time is
+		// not in the file, so it is not lost.
+		LossMeter m;
+		m.start_canvas(0, 0, 0, 0);
+		m.start_at(s / 2);
+		LossMeter::Second r = m.update_canvas(s + s / 2, 60, 0, 0, 60, 2);
+		CHECK(r.valid && r.lost == 0 && r.due == 30);
+		r = m.update_canvas(2 * s + s / 2, 120, 20, 0, 60, 2);
+		CHECK(r.lost == 10 && r.due == 30);
+		LossMeter n; // and a loss in the first second is counted
+		n.start_canvas(0, 0, 0, 0);
+		n.start_at(0);
+		CHECK_EQ(n.update_canvas(s, 60, 24, 0, 60, 2).lost, (uint64_t)12);
+	}
+	CHECK(std::string(loss_cause(false)).find("processor") != std::string::npos && std::string(loss_cause(true)).find("processor") == std::string::npos);
+}
+
+static std::string content(const std::string &path)
+{
+	std::ifstream f(path, std::ios::binary);
+	std::stringstream ss;
+	ss << f.rdbuf();
+	return f ? ss.str() : "(no file)";
+}
+
+static bool there(const std::string &path)
+{
+	struct stat st;
+	return ::lstat(path.c_str(), &st) == 0;
+}
+
+// Files on a full disk. /dev/full takes the open and refuses every write with "no space left", exactly like a full disk; a link
+// to it stands where the file is made. (headless_test does the same with a file system that is really full.)
+static void files_that_cannot_be_written()
+{
+	char tmpl[] = "/tmp/ntj-files-XXXXXX";
+	const char *made = ::mkdtemp(tmpl);
+	CHECK(made != nullptr);
+	if (!made)
+		return;
+	const std::string dir = made, f = dir + "/s.json", tmp = f + ".tmp", bak = f + ".bak";
+	CHECK(replace_file(f, "one", true));
+	CHECK_STR(content(f), "one");
+	CHECK(!there(bak) && !there(tmp)); // there was nothing to keep
+	CHECK(replace_file(f, "two", true));
+	CHECK_STR(content(f), "two");
+	CHECK_STR(content(bak), "one");
+	// two saves in a row on a full disk: the first must not make the good file the backup, the second must not lose the backup
+	for (int i = 0; i < 2; i++) {
+		CHECK(::symlink("/dev/full", tmp.c_str()) == 0);
+		CHECK(!replace_file(f, "three", true));
+		CHECK_STR(content(f), "two");
+		CHECK_STR(content(bak), "one");
+		CHECK(!there(tmp));
+	}
+	CHECK(replace_file(f, "four", true)); // there is room again
+	CHECK_STR(content(f), "four");
+	CHECK_STR(content(bak), "two");
+	CHECK(replace_file(f, "five", false)); // no backup asked: the old one stays
+	CHECK_STR(content(f), "five");
+	CHECK_STR(content(bak), "two");
+	CHECK(!replace_file(dir + "/none/s.json", "x", true)); // no such folder
+
+	bool exists = true;
+	const std::string n = dir + "/new.csv";
+	CHECK(write_new_file(n, std::string(3000000, 'x'), exists) && !exists); // more than one block
+	CHECK_EQ(content(n).size(), (size_t)3000000);
+	CHECK(!write_new_file(n, "y", exists) && exists); // never over a file
+	CHECK_EQ(content(n).size(), (size_t)3000000);
+	CHECK(!write_new_file(dir + "/none/new.csv", "y", exists) && !exists);
+
+	OutFile o;
+	CHECK(!o.is_open() && !o.write("x", 1) && o.close());
+	CHECK(o.open_over("/dev/full"));
+	CHECK(!o.write("x", 1)); // the write itself tells it, not a flush later
+	CHECK(o.close() && !o.is_open());
+}
+
+static void late_draws()
+{
+	auto run = [](uint32_t step, uint32_t divisor, uint32_t frames) {
+		LateDraws d;
+		for (uint32_t f = 1000; f < 1000 + frames; f += step)
+			d.drawn(f, divisor);
+		return d.late();
+	};
+	CHECK_EQ(run(1, 1, 600), (uint64_t)0);
+	CHECK_EQ(run(1, 2, 600), (uint64_t)0);
+	CHECK_EQ(run(2, 2, 600), (uint64_t)0);   // OBS lags every second frame, the file of half the rate has all its pictures
+	CHECK_EQ(run(2, 1, 600), (uint64_t)299); // the file of the full rate has half of them
+	CHECK_EQ(run(4, 2, 600), (uint64_t)149); // 15 a second of the 30 are new
+	CHECK_EQ(run(60, 2, 600), (uint64_t)(9 * 29));
+	LateDraws d; // drawn twice in one frame, and a counter that starts again
+	d.drawn(10, 1);
+	d.drawn(10, 1);
+	d.drawn(3, 1);
+	d.drawn(4, 1);
+	CHECK_EQ(d.late(), (uint64_t)0);
 }
 
 static void message_holds()
@@ -876,6 +1216,18 @@ static void message_holds()
 		q.add("two", false);
 		CHECK_STR(q.drain(), "one\n\ntwo");
 	}
+}
+
+static void streams_of_others()
+{
+	const int a = 0, b = 0; // only their addresses count
+	SkippedOf last{{&a, 10}};
+	CHECK_EQ(skipped_since(last, {{&a, 14}}), 4u);
+	CHECK_EQ(skipped_since(last, {{&a, 14}, {&b, 500}}), 4u); // a stream that has just started: its 500 are from before
+	last = {{&a, 14}, {&b, 500}};
+	CHECK_EQ(skipped_since(last, {{&a, 15}, {&b, 503}}), 4u); // both streams count
+	CHECK_EQ(skipped_since(last, {{&b, 2}}), 2u);             // one has ended, the other was reset
+	CHECK_EQ(skipped_since(last, {}), 0u);
 }
 
 static void boxes_and_messages()
@@ -1137,8 +1489,14 @@ int main()
 	folders();
 	guard();
 	guard_baseline();
+	streams_of_others();
 	loss_watch();
-	loss_meter();
+	handover_loss();
+	loss_meter_camera();
+	loss_meter_canvas();
+	loss_meter_whole_file();
+	files_that_cannot_be_written();
+	late_draws();
 	message_holds();
 	boxes_and_messages();
 	doctor_section();

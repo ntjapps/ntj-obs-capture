@@ -11,7 +11,7 @@ OBS Studio plugin (C++17, libobs and OBS's C frontend interface, no Qt) that rec
 - `src/doctor/` and `docs/doctor.md` are the NTJ Doctor, copied unchanged from ntj-obs-mcam; never edit them here (change them in one repository, raise `kVersion`, copy to the others). This plugin's own section is `src/doctor_section.*` (pure) and `src/doctor_provider.cpp` (libobs). The doctor must cost nothing while its window is closed.
 - Never commit OBS binaries or OBS source files. Downloads go to `.cache/`, results to `dist/`; both are git-ignored.
 - The version stays `0.1.0` (it is in `CMakeLists.txt` only). Raise it, or make a git tag, only when the owner asks. Tell installers apart by their SHA-256.
-- Build and test only with `./build.sh` (capped containers). It must pass before every commit.
+- Full builds run on a GitHub runner, not on the developer PC (owner rule): push a work branch, start `release.yml` on it by hand (it runs `./build.sh linux` and `./build.sh windows`) and merge into `dev` only when it is green. Locally only short, scoped tests in capped containers. For a quick look at one test, use an empty build directory or touch the sources first: a kept one with sources that were copied with old time stamps mixes old and new objects without a word (that once gave a false alarm of 100 % lost pictures).
 
 ## Git
 

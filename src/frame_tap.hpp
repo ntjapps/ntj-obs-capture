@@ -21,6 +21,11 @@ struct TapStats {
 	uint64_t repeated = 0; // pictures repeated to keep the frame rate
 	uint64_t dropped = 0;  // pictures the encoder had no room for, or that were replaced
 	uint64_t replaced = 0; // pictures of the camera that the worker was too slow for: replaced before they reached the video_t
+	uint64_t used = 0;     // pictures of the camera that the file needed (of a 60 fps camera into a file of 30 every second one)
+	uint64_t lost = 0;     // of `used`, the ones that are not in the file: replaced, no room at the encoder, or thrown away by OBS
+	                       // while its video thread was late (HandoverLoss), or not converted. A repeat of the last picture that
+	                       // finds no room is not one of them: the file shows the same picture anyway
+	uint64_t unconverted = 0; // of `lost`, the ones that OBS's scaler could not convert: the file repeats the picture before
 	uint64_t last_ns = 0;  // os_gettime_ns() of the last picture from the camera
 };
 

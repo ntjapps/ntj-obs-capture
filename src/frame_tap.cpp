@@ -187,7 +187,6 @@ bool geometry(video_format f, uint32_t w, uint32_t h, Geom &g)
 	}
 }
 
-inline uint32_t even(uint32_t v) { return v < 2 ? 2 : (v & ~1u); }
 
 // A set of planes that something else owns.
 struct FrameRef {
@@ -389,7 +388,7 @@ thread_local Core *g_creating = nullptr; // set while FrameTap::create makes its
 class Core : public std::enable_shared_from_this<Core> {
 public:
 	explicit Core(const TapConfig &c)
-		: cfg_(c), pacer_(c.fps_num, c.fps_den, 0)
+		: cfg_(c), pacer_(c.fps_num, c.fps_den, 0), handover_(pacer_.slot_ns(), pacer_.slot_ns())
 	{
 		for (size_t i = 0; i < kPics; i++) {
 			pics_.emplace_back(new Pic);
@@ -421,7 +420,8 @@ public:
 	void set_half(bool on)
 	{
 		std::lock_guard<std::mutex> lk(mx_);
-		pacer_.set_unit(on ? 2 : 1);
+		unit_ = on ? 2 : 1;
+		pacer_.set_unit(unit_);
 		cv_.notify_one();
 	}
 	TapStats stats() const
@@ -432,6 +432,9 @@ public:
 		s.repeated = repeated_;
 		s.dropped = dropped_;
 		s.replaced = replaced_;
+		s.unconverted = unconverted_; // before `lost`, for the same reason
+		s.lost = lost_; // before `used`: a picture is counted there first, so lost is never more than used
+		s.used = used_;
 		s.last_ns = last_ns_;
 		return s;
 	}
@@ -471,7 +474,6 @@ private:
 	void reduce_to_out(const Pic &p, video_frame *frame);
 	void packed_to_out(const Pic &p, video_frame *frame, kern::YuvMatrix rgb_matrix);
 	void chroma_to_out(const Pic &p, video_frame *frame);
-	void fit(uint32_t sw, uint32_t sh, uint32_t &iw, uint32_t &ih) const;
 	void close_video();
 	void poll();
 	bool attach(obs_source_t *leaf);
@@ -483,6 +485,9 @@ private:
 	std::mutex mx_;
 	std::condition_variable cv_;
 	Pacer pacer_;
+	uint64_t obs_frame_ns_ = 1000000000ULL / 60;
+	HandoverLoss handover_;
+	uint32_t unit_ = 1;
 	std::vector<std::unique_ptr<Pic>> pics_;
 	std::vector<Pic *> free_;
 	Pic *pending_ = nullptr;
@@ -526,9 +531,12 @@ private:
 	bool source_released_ = false;      // under src_mx_
 
 	std::atomic<uint64_t> received_{0}, written_{0}, repeated_{0}, dropped_{0}, replaced_{0}, last_ns_{0};
+	std::atomic<uint64_t> used_{0}, lost_{0}, unconverted_{0};
 	std::atomic<uint64_t> t_calls_{0}, t_used_{0}, t_cb_ns_{0}, t_used_ns_{0}, t_cb_max_{0};
 	std::atomic<uint64_t> t_jobs_{0}, t_job_ns_{0}, t_job_max_{0}, t_cb_cpu_{0}, t_job_cpu_{0};
 	unsigned paths_logged_ = 0; // worker thread only: which ways of making the picture have been logged
+	uint64_t unconverted_logged_ = 0; // worker thread only: the picture formats (one bit each) whose failed conversion has been logged
+	bool open_failed_logged_ = false; // worker thread only
 
 };
 
@@ -620,6 +628,17 @@ bool Core::handle_frame(const obs_source_frame *f, uint64_t now)
 	{
 		std::lock_guard<std::mutex> lk(mx_);
 		slots = pacer_.picture(f->timestamp, now);
+		// OBS counts its lagged frames on this same thread; a camera that was handed over late has lost pictures before this one.
+		const uint64_t lagged = obs_get_lagged_frames();
+		// It does so at the end of a frame, so a frame that began late (the thread was woken late) is not in the counter yet.
+		const uint64_t due = obs_get_video_frame_time();
+		const uint32_t behind = now > due ? (uint32_t)std::min<uint64_t>((now - due) / obs_frame_ns_, 1000) : 0;
+		handover_.received(f->timestamp, lagged, behind);
+		if (slots.count) {
+			const uint32_t never_came = handover_.taken(f->timestamp, lagged, behind, slots.missed, unit_);
+			used_ += 1 + never_came;
+			lost_ += never_came;
+		}
 		if (slots.count && !free_.empty()) {
 			p = free_.back();
 			free_.pop_back();
@@ -630,6 +649,7 @@ bool Core::handle_frame(const obs_source_frame *f, uint64_t now)
 				pending_->count += slots.count;
 			dropped_++;
 			replaced_++;
+			lost_++;
 		}
 	}
 	if (!p)
@@ -660,6 +680,7 @@ bool Core::handle_frame(const obs_source_frame *f, uint64_t now)
 			p->ts_ns = pending_->ts_ns;
 			free_.push_back(pending_);
 			dropped_++;
+			lost_++;
 			replaced_++; // the worker was too slow: a picture of the camera is not in the file, its slots are given to the next
 		}
 		pending_ = p;
@@ -670,19 +691,6 @@ bool Core::handle_frame(const obs_source_frame *f, uint64_t now)
 }
 
 // ------------------------------------------------------------------ Core: worker
-
-void Core::fit(uint32_t sw, uint32_t sh, uint32_t &iw, uint32_t &ih) const
-{
-	if ((uint64_t)sw * out_.h >= (uint64_t)sh * out_.w) {
-		iw = out_.w;
-		ih = even((uint32_t)((uint64_t)sh * out_.w / sw));
-	} else {
-		ih = out_.h;
-		iw = even((uint32_t)((uint64_t)sw * out_.h / sh));
-	}
-	iw = std::min(iw, out_.w);
-	ih = std::min(ih, out_.h);
-}
 
 bool Core::init_output(const Pic &p)
 {
@@ -717,7 +725,9 @@ bool Core::init_output(const Pic &p)
 	info.range = out_.range;
 	video_t *v = nullptr;
 	if (video_output_open(&v, &info) != VIDEO_OUTPUT_SUCCESS) {
-		blog(LOG_ERROR, "[ntj-obs-capture] cannot open the video output of the tap");
+		if (!open_failed_logged_) // tried again with every picture
+			blog(LOG_ERROR, "[ntj-obs-capture] cannot open the video output of the tap");
+		open_failed_logged_ = true;
 		return false;
 	}
 	video_.store(v);
@@ -729,8 +739,11 @@ bool Core::init_output(const Pic &p)
 // Converts, scales and letterboxes a picture straight into the locked frame of the video_t.
 bool Core::scale_to_out(const Pic &p, video_colorspace src_cs, video_frame *frame)
 {
-	uint32_t iw, ih;
-	fit(p.w, p.h, iw, ih);
+	Size file;
+	file.w = out_.w;
+	file.h = out_.h;
+	const Size inner = fit_inside(p.w, p.h, file);
+	const uint32_t iw = inner.w, ih = inner.h;
 
 	ScalerKey key;
 	key.format = p.format;
@@ -755,8 +768,7 @@ bool Core::scale_to_out(const Pic &p, video_colorspace src_cs, video_frame *fram
 		// libobs's VIDEO_SCALE_BILINEAR gives swscale two algorithms at once and fails with current FFmpeg.
 		if (video_scaler_create(&scaler_, &dst, &src, VIDEO_SCALE_FAST_BILINEAR) != VIDEO_SCALER_SUCCESS) {
 			scaler_ = nullptr;
-			blog(LOG_ERROR, "[ntj-obs-capture] cannot convert picture format %d", (int)p.format);
-			return false;
+			return false; // process() logs it
 		}
 		scaler_key_ = key;
 		inner_w_ = iw;
@@ -893,6 +905,7 @@ void Core::process(Pic *p)
 	if (!video_output_lock_frame(v, &frame, (int)p->count, p->ts_ns)) {
 		// The encoder has no room. video-io adds the count to its last frame: the timeline stays whole.
 		dropped_++;
+		lost_++;
 		std::lock_guard<std::mutex> lk(mx_);
 		free_.push_back(p);
 		return;
@@ -963,6 +976,8 @@ void Core::process(Pic *p)
 			ok = scale_to_out(*p, cs, &frame);
 		if (!ok && have_last_)
 			copy_frame(&frame, last_, out_geom_);
+		else if (!ok)
+			paint_bars(&frame, 0, 0, 0, 0); // no picture yet to repeat: black, not what was in the memory before
 	}
 	video_output_unlock_frame(v);
 
@@ -978,6 +993,14 @@ void Core::process(Pic *p)
 		repeated_ += p->count - 1;
 	} else {
 		dropped_++;
+		lost_++; // the file repeats the picture before: the owner must hear of it like of any other lost picture
+		unconverted_++;
+		const uint64_t bit = 1ULL << ((unsigned)p->format & 63);
+		if (!(unconverted_logged_ & bit)) { // once for each format, not with every picture
+			unconverted_logged_ |= bit;
+			blog(LOG_ERROR, "[ntj-obs-capture] OBS cannot convert the pictures of a camera (%ux%u, format %d, into %ux%u); its file repeats the picture before",
+			     p->w, p->h, (int)p->format, out_.w, out_.h);
+		}
 	}
 
 	{
@@ -1146,6 +1169,7 @@ void Core::poll()
 			if (target != cur) {
 				std::lock_guard<std::mutex> lk(mx_);
 				pacer_.rebase(); // other clock, other size or format
+				handover_.reset();
 				blog(LOG_INFO, "[ntj-obs-capture] the tap follows another child");
 			} else {
 				blog(LOG_INFO, "[ntj-obs-capture] the tap filter was taken off and is attached again");
@@ -1167,6 +1191,8 @@ bool Core::start(obs_source_t *top, obs_source_t *leaf, std::string &error)
 		if (obs_get_video_info(&ovi) && ovi.fps_num)
 			frame_ns = (uint64_t)ovi.fps_den * 1000000000ULL / ovi.fps_num;
 		pacer_ = Pacer(cfg_.fps_num, cfg_.fps_den, frame_ns);
+		obs_frame_ns_ = frame_ns;
+		handover_ = HandoverLoss(pacer_.slot_ns(), frame_ns);
 	}
 
 	g_creating = this;

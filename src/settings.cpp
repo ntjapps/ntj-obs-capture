@@ -13,7 +13,9 @@
 #include <util/platform.h>
 
 #include "logic.hpp"
+#include "safe_file.hpp"
 #include "session.hpp"
+#include "switch_log_obs.hpp"
 
 #define LOG(level, fmt, ...) blog(level, "[ntj-obs-capture] " fmt, ##__VA_ARGS__)
 
@@ -25,8 +27,22 @@ namespace {
 const char *kSourceId = "ntj_capture_settings";
 const char *kFile = "ntj-capture.json";
 
-obs_source_t *g_source = nullptr;
-bool g_loading = false;
+// The data of a settings source. Each profile gets a source of its own: a settings window that is still open when the profile
+// changes keeps the old source, and what it does then (Cancel puts the old values back) belongs to the old profile's file.
+struct Store {
+	std::string path;         // the file of the profile this source was made for; it only ever saves there. "": OBS had no profile yet
+	bool loading = false;
+	bool old = false;         // the profile has changed; only a window that is still open holds this source
+	bool save_failed = false; // the file does not hold the values of this source
+};
+
+obs_source_t *g_source = nullptr; // the settings of the profile in use
+
+Store *store_of(obs_source_t *source)
+{
+	return source ? (Store *)obs_obj_get_data(source) : nullptr;
+}
+
 obs_hotkey_id g_hotkey = OBS_INVALID_HOTKEY_ID;
 // What OBS does, from its events (and from its own state when a session starts).
 bool g_stream_on = false, g_record_on = false;
@@ -70,24 +86,95 @@ std::string profile_file()
 	return f;
 }
 
+// Writes the values of a settings source to the file of its profile. A write that fails (a full disk) leaves the file and its
+// .bak as they are; the values stay in memory, the status says so, and every later change tries again.
+void save(Store *s, obs_data_t *settings)
+{
+	Store *current = store_of(g_source);
+	if (s == current && s->path.empty())
+		s->path = profile_file();
+	if (s->path.empty())
+		return;
+	if (s != current) {
+		if (current && current->path == s->path)
+			return; // that profile is in use again, with a source of its own: an old window must not write under it
+		const size_t cut = s->path.find_last_of("/\\");
+		if (cut != std::string::npos && !os_file_exists(s->path.substr(0, cut).c_str())) {
+			s->save_failed = false;
+			return; // the profile was removed or renamed
+		}
+	}
+	const char *json = obs_data_get_json(settings);
+	const bool ok = json && *json && replace_file(s->path, json, true);
+	if (!ok && !s->save_failed)
+		LOG(LOG_WARNING, "cannot save the settings to %s (is the disk full?): the file keeps the settings before the last change", s->path.c_str());
+	if (ok && s->save_failed)
+		LOG(LOG_INFO, "the settings are saved again to %s", s->path.c_str());
+	s->save_failed = !ok;
+}
+
+// The owner may have made room without changing a setting.
+void save_again(obs_source_t *source)
+{
+	Store *s = store_of(source);
+	if (!s || !s->save_failed)
+		return;
+	obs_data_t *d = obs_source_get_settings(source);
+	save(s, d);
+	obs_data_release(d);
+}
+
+void save_last_time(obs_source_t *source)
+{
+	save_again(source);
+	Store *s = store_of(source);
+	if (s && s->save_failed)
+		LOG(LOG_WARNING, "the last changes of the settings could not be saved to %s and are lost", s->path.c_str());
+}
+
 void load_profile()
 {
-	if (!g_source)
+	Store *cur = store_of(g_source);
+	if (!cur)
 		return;
-	std::string f = profile_file();
+	const std::string f = profile_file();
 	if (f.empty())
 		return;
-	g_loading = true;
-	obs_data_t *cur = obs_source_get_settings(g_source);
-	obs_data_clear(cur);
-	obs_data_release(cur);
-	obs_data_t *saved = obs_data_create_from_json_file_safe(f.c_str(), "bak");
-	if (saved) {
-		obs_source_update(g_source, saved);
-		obs_data_release(saved);
+	if (cur->path == f && cur->save_failed) {
+		save_again(g_source); // the file is older than what the owner chose: it must not be read over it
+		if (cur->save_failed)
+			return;
 	}
-	g_loading = false;
+	obs_data_t *saved = obs_data_create_from_json_file_safe(f.c_str(), "bak");
+	if (cur->path.empty() || cur->path == f) {
+		cur->path = f;
+		cur->loading = true;
+		obs_data_t *d = obs_source_get_settings(g_source);
+		obs_data_clear(d);
+		obs_data_release(d);
+		if (saved)
+			obs_source_update(g_source, saved);
+		cur->loading = false;
+	} else if (obs_source_t *fresh = obs_source_create_private(kSourceId, "NTJ Capture", saved)) {
+		save_last_time(g_source);
+		cur->old = true;
+		store_of(fresh)->path = f;
+		obs_source_release(g_source); // an open window holds its own reference
+		g_source = fresh;
+	}
 	LOG(LOG_INFO, "settings from %s%s", f.c_str(), saved ? "" : " (none yet)");
+	obs_data_release(saved);
+}
+
+// The text at the top of the settings window.
+std::string status_text(const Store *s)
+{
+	std::string t = session::status();
+	if (s && s->old)
+		return t + "\nTHIS WINDOW SHOWS THE SETTINGS OF ANOTHER PROFILE. Close it and open it again.";
+	if (s && s->save_failed)
+		t += "\nTHE SETTINGS CANNOT BE SAVED (is the disk full?). They are used now, but they are lost when OBS closes or the profile changes. Make room, then press Refresh this text.";
+	return t;
 }
 
 // Texts that could not be shown before OBS closed (session::begin_shutdown writes them).
@@ -136,6 +223,7 @@ Config read_config()
 	if (c.fps == 0)
 		c.fps = 30;
 	c.guard = obs_data_get_bool(d, "guard");
+	c.switch_log = obs_data_get_bool(d, "switch_log");
 	c.debug_lag = obs_data_get_bool(d, "debug_lag");
 	if (obs_data_get_int(d, "debug_stop_wait_s") > 0)
 		c.stop_wait_s = (int)obs_data_get_int(d, "debug_stop_wait_s");
@@ -228,8 +316,9 @@ void do_start(bool by_hand, bool restart = false)
 		if (restart)
 			err = "The camera files could not go on in the new scene collection: " + err;
 		session::set_message(err);
+		LOG(LOG_WARNING, "not started: %s", err.c_str()); // here only, so that it is in the log once
 		if (by_hand || restart || !c.items.empty() || !c.missing.empty() || c.foreign > 0)
-			session::notify(err, true);
+			session::notify(err, true, true);
 	}
 	std::vector<std::string> fresh;
 	for (const std::string &n : c.missing)
@@ -237,6 +326,8 @@ void do_start(bool by_hand, bool restart = false)
 			fresh.push_back(n);
 	if (!fresh.empty())
 		session::notify(missing_message(fresh), true);
+	else if (!c.missing.empty()) // told before: only the log
+		LOG(LOG_WARNING, "%s", missing_message(c.missing).c_str());
 }
 
 void toggle()
@@ -273,30 +364,31 @@ bool collect_scene(void *param, obs_source_t *s)
 }
 
 // The window builds its widgets again from the same properties after a button; the text has to be set on them.
-void refresh_status(obs_properties_t *props)
+void refresh_status(obs_properties_t *props, void *data)
 {
 	obs_property_t *st = props ? obs_properties_get(props, "status") : nullptr;
 	if (st)
-		obs_property_set_description(st, session::status().c_str());
+		obs_property_set_description(st, status_text((Store *)data).c_str());
 }
 
-bool on_start(obs_properties_t *props, obs_property_t *, void *)
+bool on_start(obs_properties_t *props, obs_property_t *, void *data)
 {
 	if (!session::active())
 		do_start(true);
-	refresh_status(props);
+	refresh_status(props, data);
 	return true;
 }
-bool on_stop(obs_properties_t *props, obs_property_t *, void *)
+bool on_stop(obs_properties_t *props, obs_property_t *, void *data)
 {
 	g_want = false;
 	session::stop();
-	refresh_status(props);
+	refresh_status(props, data);
 	return true;
 }
-bool on_refresh(obs_properties_t *props, obs_property_t *, void *)
+bool on_refresh(obs_properties_t *props, obs_property_t *, void *data)
 {
-	refresh_status(props);
+	save_again(g_source);
+	refresh_status(props, data);
 	return true;
 }
 
@@ -315,12 +407,12 @@ const char *source_name(void *)
 
 void *source_create(obs_data_t *, obs_source_t *)
 {
-	return bzalloc(1);
+	return new Store;
 }
 
 void source_destroy(void *data)
 {
-	bfree(data);
+	delete (Store *)data;
 }
 
 void source_defaults(obs_data_t *d)
@@ -332,15 +424,16 @@ void source_defaults(obs_data_t *d)
 	obs_data_set_default_string(d, "fps", "30");
 	obs_data_set_default_string(d, "start_with", "record");
 	obs_data_set_default_bool(d, "guard", true);
+	obs_data_set_default_bool(d, "switch_log", true);
 }
 
-obs_properties_t *source_properties(void *)
+obs_properties_t *source_properties(void *data)
 {
 	obs_properties_t *p = obs_properties_create();
-	obs_properties_add_text(p, "status", session::status().c_str(), OBS_TEXT_INFO);
-	obs_properties_add_button2(p, "start_now", "Start now", on_start, nullptr);
-	obs_properties_add_button2(p, "stop_now", "Stop now", on_stop, nullptr);
-	obs_properties_add_button2(p, "refresh", "Refresh this text", on_refresh, nullptr);
+	obs_properties_add_text(p, "status", status_text((Store *)data).c_str(), OBS_TEXT_INFO);
+	obs_properties_add_button2(p, "start_now", "Start now", on_start, data);
+	obs_properties_add_button2(p, "stop_now", "Stop now", on_stop, data);
+	obs_properties_add_button2(p, "refresh", "Refresh this text", on_refresh, data);
 
 	add_list(p, "start_with", "Start and stop with",
 		 {{"OBS recording", "record"}, {"OBS stream", "stream"}, {"By hand (Tools menu, hotkey)", "manual"}});
@@ -351,6 +444,7 @@ obs_properties_t *source_properties(void *)
 	add_list(p, "limit", "Size", {{"At most 720p (default, cheapest)", "720"}, {"At most 1080p (costs more)", "1080"}, {"Size of the source (costs more)", "0"}});
 	add_list(p, "fps", "Frame rate", {{"30 (default, cheapest)", "30"}, {"60 (costs more)", "60"}});
 	obs_properties_add_bool(p, "guard", "Put the stream first (end the last file if the stream lags)");
+	obs_properties_add_bool(p, "switch_log", "Write a switching log (which camera was live or selected, and when)");
 
 	std::vector<Candidate> list;
 	obs_enum_scenes(collect_scene, &list);
@@ -381,15 +475,11 @@ obs_properties_t *source_properties(void *)
 	return p;
 }
 
-void source_update(void *, obs_data_t *settings)
+// `all`: the settings of this source itself (OBS has put the change into them already).
+void source_update(void *data, obs_data_t *all)
 {
-	if (g_loading)
-		return;
-	std::string f = profile_file();
-	if (f.empty())
-		return;
-	obs_data_t *all = g_source ? obs_source_get_settings(g_source) : nullptr;
-	if (!all)
+	Store *store = (Store *)data;
+	if (store->loading)
 		return;
 	{
 		// The name and the scene collection of every tick, so that a source that is made again under its name is found.
@@ -409,10 +499,7 @@ void source_update(void *, obs_data_t *settings)
 			obs_data_set_string(all, ("c_" + n.first).c_str(), collection.c_str());
 		}
 	}
-	if (!obs_data_save_json_safe(all, f.c_str(), "tmp", "bak"))
-		LOG(LOG_WARNING, "cannot save the settings to %s", f.c_str());
-	obs_data_release(all);
-	(void)settings;
+	save(store, all);
 }
 
 std::string start_with()
@@ -447,6 +534,11 @@ void restart_after_collection_change(const std::string &with)
 
 void on_event(enum obs_frontend_event event, void *)
 {
+	if (event == OBS_FRONTEND_EVENT_TBAR_VALUE_CHANGED)
+		return; // many a second while the bar moves; nothing here uses it
+	// The switching log first: a scene collection change, a profile change and OBS closing must end its listening before
+	// OBS frees its sources, and before the files are ended below.
+	switchlog_obs::on_frontend_event((int)event);
 	std::string with = start_with();
 	switch (event) {
 	case OBS_FRONTEND_EVENT_RECORDING_STARTED:
@@ -494,6 +586,7 @@ void on_event(enum obs_frontend_event event, void *)
 		g_stream_on = g_record_on = false;
 		push_outputs();
 		session::stop_and_wait(8000);
+		save_last_time(g_source);
 		// no thread of the plugin touches libobs or opens a box from here on; what waits is shown at the next start
 		session::begin_shutdown(unshown_file());
 		break;
@@ -516,6 +609,12 @@ void on_event(enum obs_frontend_event event, void *)
 		show_unshown_from_last_time();
 		break;
 	case OBS_FRONTEND_EVENT_PROFILE_CHANGED:
+		// OBS sends no PROFILE_CHANGING for a profile that is new, duplicated or renamed (OBSBasic_Profiles.cpp), so files that
+		// were started by hand still record here (with OBS's own recording or stream running, its profile menu is locked). They go
+		// on: they need nothing of the profile, and a recording must not end because the owner gave his profile another name.
+		// "Start and stop with" of the new profile counts from now on.
+		if (session::active())
+			LOG(LOG_INFO, "the profile is another one now; the files that record go on");
 		load_profile();
 		break;
 	default:
@@ -598,6 +697,7 @@ void init()
 void shutdown()
 {
 	session::stop_and_wait(8000);
+	session::stop_box_watch();
 	obs_frontend_remove_event_callback(on_event, nullptr);
 	obs_frontend_remove_save_callback(on_save, nullptr);
 	if (g_hotkey != OBS_INVALID_HOTKEY_ID)

@@ -142,6 +142,9 @@ def main():
             print("max_step=%d" % (max(steps) if steps else 0))
             print("avg_step=%.3f" % (sum(steps) / len(steps) if steps else 0))
             print("monotonic=%d" % (1 if all(s >= 0 for s in steps) else 0))
+            print("distinct=%d" % (1 + sum(1 for s in steps if s != 0)))
+            # how often the last number is repeated at the end: nothing new came into the file any more
+            print("tail_repeats=%d" % (len(vals) - 1 - vals.index(vals[-1])))
     if points:
         for p, c in colours(path, w, h, points, at).items():
             print("rgb_%d_%d=%d,%d,%d" % (p[0], p[1], c[0], c[1], c[2]))
