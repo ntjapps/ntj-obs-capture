@@ -1,4 +1,5 @@
-# Second start, light theme, with one colour source that is ticked (profile/ and config/).
+# Second start, light theme, with one colour source that is ticked (profile/ and config/). profile/basic.ini gives OBS a small
+# picture: without it OBS takes the size of the screen, which a machine without a graphics card cannot always draw in time.
 wait 1000
 place
 expect badge Not recording
