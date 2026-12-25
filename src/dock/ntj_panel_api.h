@@ -1,6 +1,6 @@
 /* The C interface between a plugin and its side panel DLL.
  *
- * The plugin is built with mingw-w64 and the panel with Microsoft's compiler, so only plain data of fixed size
+ * On Windows the plugin is built with mingw-w64 and the panel with Microsoft's compiler, so only plain data of fixed size
  * crosses it: nothing that one side allocates is freed by the other, and no C++ exception passes. Texts are UTF-8 and
  * always end with a 0. A change of anything here needs a new NTJ_PANEL_ABI. */
 #ifndef NTJ_PANEL_API_H

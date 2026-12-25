@@ -93,7 +93,7 @@ cmake -S /src -B "$work/build" -G Ninja \
   -DNTJ_BUILD_TESTS=OFF \
   -DNTJ_OBS_INCLUDE_DIR="$libobs_dir;$frontend_dir;$work/gen" \
   -DNTJ_OBS_IMPORT_LIB="$work/implib/libobs.dll.a" \
-  -DNTJ_OBS_FRONTEND_IMPORT_LIB="$work/implib/libobs-frontend-api.dll.a" \
+  -DNTJ_FRONTEND_IMPORT_LIB="$work/implib/libobs-frontend-api.dll.a" \
   -DCMAKE_INSTALL_PREFIX=/out/windows
 cmake --build "$work/build" -j2
 cmake --install "$work/build" --strip

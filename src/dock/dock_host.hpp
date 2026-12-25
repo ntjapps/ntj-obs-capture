@@ -1,4 +1,4 @@
-// The plugin's side of the side panel: it loads the panel DLL that lies next to the plugin and hands its widget to
+// The plugin's side of the side panel: it loads the panel library that is next to the plugin and hands its widget to
 // OBS's Docks menu. All logic stays in the plugin; the panel only draws what `read` gives and calls the rest.
 #pragma once
 
@@ -17,7 +17,7 @@ struct Spec {
 	void *ctx = nullptr;
 };
 
-// From obs_module_post_load, on OBS's window thread: loads "<module>-panel" from the folder of the plugin. False when
+// From obs_module_post_load, on OBS's window thread: loads "<module>-panel" (where: panel_path.hpp). False when
 // there is no panel or it does not fit; the plugin then works as without one.
 bool add(const Spec &spec);
 

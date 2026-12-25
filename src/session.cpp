@@ -23,14 +23,13 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <obs-frontend-api.h>
-#else
-#include <sys/resource.h>
-#include <sys/syscall.h>
-#include <unistd.h>
+#elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
 #endif
 
 #include "frame_tap.hpp"
 #include "own_sound.hpp"
+#include "platform/threads.hpp"
 #include "safe_file.hpp"
 #include "switch_log_obs.hpp"
 #include "version.hpp"
@@ -168,7 +167,16 @@ void open_box(std::string text)
 			std::wstring w(n > 0 ? n : 1, L'\0');
 			MultiByteToWideChar(CP_UTF8, 0, t.c_str(), -1, &w[0], n);
 			MessageBoxW(nullptr, w.c_str(), L"NTJ Capture", MB_OK | MB_ICONWARNING);
+#elif defined(__APPLE__)
+			// macOS shows it outside OBS and keeps this thread waiting for the click
+			if (CFStringRef message = CFStringCreateWithCString(nullptr, t.c_str(), kCFStringEncodingUTF8)) {
+				CFOptionFlags button = 0;
+				CFUserNotificationDisplayAlert(0, kCFUserNotificationCautionAlertLevel, nullptr, nullptr, nullptr,
+							       CFSTR("NTJ Capture"), message, nullptr, nullptr, nullptr, &button);
+				CFRelease(message);
+			}
 #else
+			// Linux has no box without Qt. The text is in the log as a warning, and the side panel shows it.
 			LOG(LOG_DEBUG, "box: %s", t.c_str());
 #endif
 			if (closing()) // OBS is closing: what waits is kept for the next start (begin_shutdown)
@@ -181,7 +189,7 @@ void open_box(std::string text)
 				watch_if_waiting();
 		}
 	};
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 	// OBS has no message box for plugins without Qt. A short-lived thread, so that nothing waits for the click.
 	std::thread(show_all).detach();
 #else
@@ -216,7 +224,7 @@ void keep_for_next_start(const std::string &text)
 		replace_file(g_unshown_path, g_unshown_text, false); // no log here: OBS may be gone. The caller has logged the text
 }
 
-// Tells the owner: the log and, on Windows, a box and the taskbar entry of OBS, which flashes at once. `hold`: while OBS
+// Tells the owner: the log and, on Windows and macOS, a box and, on Windows, the taskbar entry of OBS, which flashes at once. `hold`: while OBS
 // streams the box waits for the end of the stream; which text is held is decided by hold_on_air(Msg) in logic.hpp.
 // `log` is false when the caller has the same text in the log already: each warning is there once.
 void notify_user(const std::string &text, bool hold, bool log = true)
@@ -258,11 +266,7 @@ struct Priority {
 		auto *p = (Priority *)param;
 		if (p->done.exchange(true))
 			return;
-#ifdef _WIN32
-		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#else
-		setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 5);
-#endif
+		ntj::platform::set_this_thread_low(true);
 	}
 	void attach(video_t *v)
 	{

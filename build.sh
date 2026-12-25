@@ -3,7 +3,7 @@
 # Nothing is installed on this machine. Result: dist/
 #
 #   ./build.sh            everything
-#   ./build.sh linux      Linux build, unit tests, integration test
+#   ./build.sh linux      Linux build, unit tests, integration test, the .deb and the .tar.gz
 #   ./build.sh windows    Windows x64 DLL and installer; the installer is tried in Wine. The side panel is built on a
 #                         Windows machine (src/dock/panel/build-panel.ps1) and taken from dist/panel/;
 #                         NTJ_WITHOUT_PANEL=1 makes an installer without it
@@ -50,7 +50,7 @@ mkdir -p "$root/dist" "$root/.cache"
 if [ "$what" = all ] || [ "$what" = linux ]; then
   prepare "$linux_image" prepare-linux.sh
   need_room
-  rm -rf "$root/dist/linux"
+  rm -rf "$root/dist/linux" "$root"/dist/*-linux-x86_64.*
   docker run --rm "${caps[@]}" -e NTJ_SKIP_TAP="${NTJ_SKIP_TAP:-}" -e NTJ_CPUS="${NTJ_CPUS:-2}" -e NTJ_QUICK="${NTJ_QUICK:-}" \
     -v "$root:/src:ro" -v "$root/dist:/out" \
     "$linux_image" bash /src/docker/build-linux.sh

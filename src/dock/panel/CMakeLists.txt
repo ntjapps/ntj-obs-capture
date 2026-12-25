@@ -1,6 +1,6 @@
 # The side panel: a small Qt DLL next to the plugin. A project of its own, because on Windows it is built with
-# Microsoft's compiler against the Qt of OBS (build-panel.ps1), and the plugin with mingw-w64. On Linux it is built
-# from the same sources with the Qt of the distribution, for the tests.
+# Microsoft's compiler against the Qt of OBS (build-panel.ps1), and the plugin with mingw-w64. On macOS it is built against
+# the Qt of OBS too (packaging/macos/build.sh), on Linux against the Qt of the distribution, which OBS uses there.
 cmake_minimum_required(VERSION 3.16)
 project(ntj-panel LANGUAGES CXX)
 
@@ -33,6 +33,11 @@ set(panel_sources panel_widget.cpp panel_exports.cpp)
 
 add_library(ntj_panel MODULE ${panel_sources})
 set_target_properties(ntj_panel PROPERTIES PREFIX "" OUTPUT_NAME "${NTJ_PANEL_NAME}" CXX_VISIBILITY_PRESET hidden)
+# Qt comes with the OBS that loads it: no folder of the machine that built it goes into the file
+set_target_properties(ntj_panel PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "")
+if(APPLE)
+  set_target_properties(ntj_panel PROPERTIES SUFFIX "")
+endif()
 target_link_libraries(ntj_panel PRIVATE Qt6::Widgets)
 
 if(NTJ_PANEL_TESTS)
@@ -43,6 +48,9 @@ endif()
 
 if(NTJ_PANEL_TRY_DRIVER)
   add_library(obs_driver MODULE ../try/obs_driver.cpp)
-  set_target_properties(obs_driver PROPERTIES PREFIX "")
+  set_target_properties(obs_driver PROPERTIES PREFIX "" BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "")
+  if(APPLE)
+    set_target_properties(obs_driver PROPERTIES SUFFIX "")
+  endif()
   target_link_libraries(obs_driver PRIVATE Qt6::Widgets)
 endif()

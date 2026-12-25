@@ -1,11 +1,19 @@
 # Manual only: start it by hand (Actions tab, or `gh workflow run release.yml --ref main`).
 # There is no automatic trigger, because CI minutes cost money.
 #
-# On a branch or on main: builds the Linux tests and the Windows installer and keeps them as an artifact
-# named <plugin>-<version>-<short commit>.
-# A plugin with a side panel (src/dock/panel/build-panel.ps1) has two more jobs, on Windows: one builds the panel with
-# Microsoft's compiler before the installer is made, one tries the built zip in the real OBS and keeps pictures of the
-# panel and OBS's logs as the artifact "obs-proof". A plugin without one skips both.
+# On a branch or on main: runs the tests, builds the packages and keeps them as an artifact named
+# <plugin>-<version>-<short commit>. The files are named <plugin>-<version>-<platform>.<ext>, and all of them are in
+# <plugin>-<version>-SHA256SUMS.txt.
+#
+#   panel, windows, try-windows   the Windows installer and zip. A plugin with a side panel (src/dock/panel/build-panel.ps1) has
+#                                 the panel built with Microsoft's compiler first, and the built zip tried in the real OBS.
+#   linux                         the Linux tests; for a plugin with packaging/linux/package.sh also the .deb and .tar.gz, tried
+#                                 in the real OBS
+#   macos, try-macos              for a plugin with packaging/macos/build.sh: the .pkg, tried in the real OBS on Apple Silicon and
+#                                 on Intel
+#   collect                       puts the files of all systems together, when all of them were built
+#
+# What a plugin does not have is skipped. OBS's logs and pictures are in the artifacts obs-proof-*.
 # On a tag vX.Y.Z that equals the version in CMakeLists.txt: the same, and then another job also creates
 # a DRAFT GitHub release with the files. Nothing is published until a person presses "Publish release".
 name: release
@@ -32,6 +40,8 @@ jobs:
       release: ${{ steps.meta.outputs.release }}
       artifact: ${{ steps.meta.outputs.artifact }}
       panel: ${{ steps.meta.outputs.panel }}
+      linux: ${{ steps.meta.outputs.linux }}
+      macos: ${{ steps.meta.outputs.macos }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,12 +73,18 @@ jobs:
           fi
           panel=false
           if [ -f src/dock/panel/build-panel.ps1 ]; then panel=true; fi
+          linux=false
+          if [ -f packaging/linux/package.sh ]; then linux=true; fi
+          macos=false
+          if [ -f packaging/macos/build.sh ]; then macos=true; fi
           {
             echo "name=$name"
             echo "version=$version"
             echo "release=$release"
             echo "artifact=$name-$version-${COMMIT:0:7}"
             echo "panel=$panel"
+            echo "linux=$linux"
+            echo "macos=$macos"
           } >> "$GITHUB_OUTPUT"
 
   panel:
@@ -105,17 +121,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
 
-  build:
-    needs: [meta, panel]
-    # also when the panel job was skipped (a plugin without a panel), never after it failed
-    if: ${{ !cancelled() && needs.meta.result == 'success' && (needs.panel.result == 'success' || needs.panel.result == 'skipped') }}
+  linux:
+    needs: meta
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
       - name: Check out
-        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -128,6 +141,47 @@ jobs:
           df -h .
           docker version --format '{{.Server.Version}}'
 
+      - name: Build and test on Linux
+        run: ./build.sh linux
+
+      - name: Try the packages in the real OBS
+        if: needs.meta.outputs.linux == 'true'
+        run: ./packaging/linux/try-in-obs.sh
+
+      - name: Upload the pictures and OBS's logs
+        if: ${{ !cancelled() && needs.meta.outputs.linux == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: obs-proof-linux
+          path: dist/linux-proof
+          if-no-files-found: warn
+          retention-days: 1
+
+      - name: Upload the packages
+        if: needs.meta.outputs.linux == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: files-linux
+          path: |
+            dist/*-linux-x86_64.deb
+            dist/*-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    needs: [meta, panel]
+    # also when the panel job was skipped (a plugin without a panel), never after it failed
+    if: ${{ !cancelled() && needs.meta.result == 'success' && (needs.panel.result == 'success' || needs.panel.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Download the side panel
         if: needs.meta.outputs.panel == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -135,44 +189,120 @@ jobs:
           name: panel-dll
           path: dist/panel
 
-      - name: Build and test on Linux
-        run: ./build.sh linux
-
       - name: Build the Windows installer and try it in Wine
-        # Also after a failed Linux test, so that one run shows every problem. The job still fails then, and the
-        # steps below are skipped: nothing is uploaded from a run with a failed test.
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: ./build.sh windows
 
-      - name: Name the files and write the SHA-256 file
+      - name: Name the files
         env:
           NAME: ${{ needs.meta.outputs.name }}
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
           set -euo pipefail
           cd dist
-          installer="$NAME-$VERSION-windows-x64-installer.exe"
-          test -f "$installer"
-          test -f "$NAME-windows-x64.zip"
+          test -f "$NAME-$VERSION-windows-x64-installer.exe"
           mv "$NAME-windows-x64.zip" "$NAME-$VERSION-windows-x64.zip"
-          sha256sum "$installer" "$NAME-$VERSION-windows-x64.zip" > "$NAME-$VERSION-SHA256SUMS.txt"
-          cat "$NAME-$VERSION-SHA256SUMS.txt"
-          sha256sum --check "$NAME-$VERSION-SHA256SUMS.txt"
 
-      - name: Upload the installer, zip and checksums
+      - name: Upload the installer and zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ needs.meta.outputs.artifact }}
+          name: files-windows
           path: |
-            dist/${{ needs.meta.outputs.name }}-${{ needs.meta.outputs.version }}-windows-x64-installer.exe
-            dist/${{ needs.meta.outputs.name }}-${{ needs.meta.outputs.version }}-windows-x64.zip
-            dist/${{ needs.meta.outputs.name }}-${{ needs.meta.outputs.version }}-SHA256SUMS.txt
+            dist/*-windows-x64-installer.exe
+            dist/*-windows-x64.zip
           if-no-files-found: error
           retention-days: 1
 
-  try-in-obs:
-    needs: [meta, build]
-    if: ${{ !cancelled() && needs.meta.outputs.panel == 'true' && needs.build.result == 'success' }}
+  macos:
+    needs: meta
+    if: needs.meta.outputs.macos == 'true'
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and test on macOS
+        run: ./packaging/macos/build.sh
+
+      - name: Upload the pictures of the panel's tests
+        if: ${{ !cancelled() && needs.meta.outputs.panel == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: panel-pictures-macos
+          path: dist/panel-pictures-macos
+          if-no-files-found: warn
+          retention-days: 1
+
+      - name: Upload the test module
+        if: needs.meta.outputs.panel == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: try-macos-module
+          path: dist/try
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: files-macos
+          path: dist/*-macos-universal.pkg
+          if-no-files-found: error
+          retention-days: 1
+
+  collect:
+    # Only when every system that the plugin has was built and tested: nothing is uploaded from a run with a failed test.
+    needs: [meta, linux, windows, macos]
+    if: >-
+      ${{ !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success' &&
+      (needs.macos.result == 'success' || needs.macos.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Download the files of all systems
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: files-*
+          merge-multiple: true
+          path: files
+
+      - name: Check the names and write the SHA-256 file
+        env:
+          NAME: ${{ needs.meta.outputs.name }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          LINUX: ${{ needs.meta.outputs.linux }}
+          MACOS: ${{ needs.meta.outputs.macos }}
+        run: |
+          set -euo pipefail
+          cd files
+          want=("$NAME-$VERSION-windows-x64-installer.exe" "$NAME-$VERSION-windows-x64.zip")
+          if [ "$LINUX" = true ]; then want+=("$NAME-$VERSION-linux-x86_64.deb" "$NAME-$VERSION-linux-x86_64.tar.gz"); fi
+          if [ "$MACOS" = true ]; then want+=("$NAME-$VERSION-macos-universal.pkg"); fi
+          if [ "$(printf '%s\n' "${want[@]}" | sort)" != "$(find . -type f -printf '%P\n' | sort)" ]; then
+            echo "::error::expected ${want[*]}, found: $(find . -type f -printf '%P ')"
+            exit 1
+          fi
+          sha256sum "${want[@]}" > "$NAME-$VERSION-SHA256SUMS.txt"
+          cat "$NAME-$VERSION-SHA256SUMS.txt"
+          sha256sum --check "$NAME-$VERSION-SHA256SUMS.txt"
+
+      - name: Upload the files and checksums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.meta.outputs.artifact }}
+          path: files
+          if-no-files-found: error
+          retention-days: 1
+
+  try-windows:
+    needs: [meta, collect]
+    if: ${{ !cancelled() && needs.meta.outputs.panel == 'true' && needs.collect.result == 'success' }}
     runs-on: windows-2022
     timeout-minutes: 25
     permissions:
@@ -183,7 +313,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Download the installer, zip and checksums
+      - name: Download the files and checksums
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.meta.outputs.artifact }}
@@ -197,17 +327,64 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: obs-proof
+          name: obs-proof-windows
           path: dist/obs-proof
+          if-no-files-found: warn
+          retention-days: 1
+
+  try-macos:
+    needs: [meta, collect]
+    if: ${{ !cancelled() && needs.meta.outputs.macos == 'true' && needs.collect.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            processor: apple-silicon
+          - runner: macos-15-intel
+            processor: intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the files and checksums
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.meta.outputs.artifact }}
+          path: dist
+
+      - name: Download the test module
+        if: needs.meta.outputs.panel == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: try-macos-module
+          path: dist/try
+
+      - name: Try the package in the real OBS
+        run: ./packaging/macos/try-in-obs.sh
+
+      - name: Upload the pictures and OBS's logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: obs-proof-macos-${{ matrix.processor }}
+          path: dist/macos-proof
           if-no-files-found: warn
           retention-days: 1
 
   draft-release:
     # Only for a tag vX.Y.Z that equals the version in CMakeLists.txt (checked in the meta job).
-    needs: [meta, build, try-in-obs]
+    needs: [meta, collect, try-windows, try-macos]
     if: >-
-      ${{ !cancelled() && needs.meta.outputs.release == 'true' && needs.build.result == 'success' &&
-      (needs.try-in-obs.result == 'success' || needs.try-in-obs.result == 'skipped') }}
+      ${{ !cancelled() && needs.meta.outputs.release == 'true' && needs.collect.result == 'success' &&
+      (needs.try-windows.result == 'success' || needs.try-windows.result == 'skipped') &&
+      (needs.try-macos.result == 'success' || needs.try-macos.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -229,10 +406,10 @@ jobs:
           set -euo pipefail
           [ "$TAG" = "v$VERSION" ]
           cd files
-          sha256sum --check "$NAME-$VERSION-SHA256SUMS.txt"
+          sums="$NAME-$VERSION-SHA256SUMS.txt"
+          sha256sum --check "$sums"
+          mapfile -t files < <(sed 's/^[0-9a-f]* [ *]//' "$sums")
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "$NAME $VERSION" \
-            --notes "Windows installer for OBS Studio 33 or newer (GPL-2.0-or-later). Check the download against the SHA-256 file." \
-            "$NAME-$VERSION-windows-x64-installer.exe" \
-            "$NAME-$VERSION-windows-x64.zip" \
-            "$NAME-$VERSION-SHA256SUMS.txt"
+            --notes "For OBS Studio, see \"What you need\" and \"Install\" in the README for each system (GPL-2.0-or-later). Check the download against the SHA-256 file." \
+            "${files[@]}" "$sums"

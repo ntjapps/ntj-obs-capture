@@ -1,11 +1,11 @@
 // Test only, never shipped: an OBS module that works the side panel in a real OBS as a person would, and saves
-// pictures of it. try-in-obs.ps1 builds it, puts it into a portable OBS and reads what it wrote.
+// pictures of it. try-in-obs.ps1 (Windows) and packaging/try_in_obs.py (Linux, macOS) start OBS with it and read what it wrote.
 //
 //   NTJ_TRY_DOCK    id of the dock
 //   NTJ_TRY_SCRIPT  the steps, one on a line
 //   NTJ_TRY_OUT     folder for result.txt and the pictures
 //
-// It takes what it needs from the DLLs of OBS by name, so it needs no header and no library of OBS.
+// It takes what it needs from the libraries of OBS by name, so it needs no header and no library of OBS.
 #include <QApplication>
 #include <QDialog>
 #include <QDir>
@@ -20,14 +20,18 @@
 
 #include <cstdint>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 
 namespace {
 
-// enum obs_frontend_event of OBS 33
+// enum obs_frontend_event of OBS 32 and 33
 constexpr int kFinishedLoading = 26;
 constexpr int kExit = 17;
-constexpr uint32_t kObsVersion = (33u << 24) | 3u; // the OBS this is tried in
+constexpr uint32_t kObsVersion = 32u << 24;        // the oldest OBS this is tried in
 constexpr int kLogInfo = 300;                      // LOG_INFO of libobs
 
 using EventFn = void (*)(int event, void *data);
@@ -36,10 +40,28 @@ void (*remove_event_callback)(EventFn, void *) = nullptr;
 void *(*get_main_window)() = nullptr;
 void (*obs_log)(int, const char *, ...) = nullptr;
 
-template<class F> bool take(const wchar_t *dll, const char *name, F &out)
+#ifdef _WIN32
+void *find(const char *name)
 {
-	HMODULE module = GetModuleHandleW(dll);
-	out = module ? reinterpret_cast<F>(reinterpret_cast<void *>(GetProcAddress(module, name))) : nullptr;
+	for (const wchar_t *dll : {L"obs-frontend-api.dll", L"obs.dll"}) {
+		HMODULE module = GetModuleHandleW(dll);
+		if (FARPROC f = module ? GetProcAddress(module, name) : nullptr)
+			return reinterpret_cast<void *>(f);
+	}
+	return nullptr;
+}
+#define DRIVER_EXPORT extern "C" __declspec(dllexport)
+#else
+void *find(const char *name)
+{
+	return dlsym(RTLD_DEFAULT, name);
+}
+#define DRIVER_EXPORT extern "C" __attribute__((visibility("default")))
+#endif
+
+template<class F> bool take(const char *name, F &out)
+{
+	out = reinterpret_cast<F>(find(name));
 	return out != nullptr;
 }
 
@@ -229,8 +251,6 @@ void on_event(int event, void *)
 
 } // namespace
 
-#define DRIVER_EXPORT extern "C" __declspec(dllexport)
-
 DRIVER_EXPORT void obs_module_set_pointer(void *) {}
 DRIVER_EXPORT uint32_t obs_module_ver(void)
 {
@@ -238,10 +258,10 @@ DRIVER_EXPORT uint32_t obs_module_ver(void)
 }
 DRIVER_EXPORT bool obs_module_load(void)
 {
-	return take(L"obs-frontend-api.dll", "obs_frontend_add_event_callback", add_event_callback) &&
-	       take(L"obs-frontend-api.dll", "obs_frontend_remove_event_callback", remove_event_callback) &&
-	       take(L"obs-frontend-api.dll", "obs_frontend_get_main_window", get_main_window) &&
-	       take(L"obs.dll", "blog", obs_log);
+	return take("obs_frontend_add_event_callback", add_event_callback) &&
+	       take("obs_frontend_remove_event_callback", remove_event_callback) &&
+	       take("obs_frontend_get_main_window", get_main_window) &&
+	       take("blog", obs_log);
 }
 DRIVER_EXPORT void obs_module_post_load(void)
 {

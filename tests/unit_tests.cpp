@@ -1292,7 +1292,7 @@ static const ntj::doctor::Workload *find_work(const ntj::doctor::Section &s, ntj
 static DoctorInput base_input()
 {
 	DoctorInput in;
-	in.plugin_version = "0.1.0";
+	in.plugin_version = "0.1.2";
 	in.direct_encoder = software_spec(Quality::Normal);
 	in.canvas_encoder = software_spec(Quality::Normal);
 	in.disk_path = "D:/Recordings";

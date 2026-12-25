@@ -1,5 +1,7 @@
 #include "dock_host.hpp"
 
+#include "panel_path.hpp"
+
 #include <obs-frontend-api.h>
 #include <obs-module.h>
 #include <util/platform.h>
@@ -19,17 +21,16 @@ bool add(const Spec &spec)
 	if (g_detach)
 		return true;
 	const char *binary = obs_get_module_binary_path(obs_current_module());
-	std::string path = binary ? binary : "";
-	const size_t slash = path.find_last_of("/\\");
-	const size_t dot = path.find_last_of('.');
-	if (dot == std::string::npos || (slash != std::string::npos && dot < slash))
+	const PanelPath where = panel_path(binary ? binary : "");
+	if (where.files.empty())
 		return false;
-	const std::string module = path.substr(slash + 1, dot - slash - 1);
-	// "<folder>/<module>.dll" -> "<folder>/<module>-panel.dll"
-	path.insert(dot, "-panel");
-	const char *name = module.c_str();
-
-	if (!os_file_exists(path.c_str())) {
+	const char *name = where.module.c_str();
+	std::string path;
+	for (const std::string &file : where.files) {
+		if (path.empty() && os_file_exists(file.c_str()))
+			path = file;
+	}
+	if (path.empty()) {
 		blog(LOG_INFO, "[%s] side panel not installed", name);
 		return false;
 	}

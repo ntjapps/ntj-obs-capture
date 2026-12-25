@@ -3,7 +3,7 @@
 #   /src   the project (read only)
 #   /out   result
 # Builds with -Wall -Wextra -Werror, runs the unit tests and the tests of the side panel, then records with the plugin in a
-# real libobs, also with a stand-in for the side panel.
+# real libobs, also with a stand-in for the side panel, and makes the packages (packaging/linux/package.sh).
 set -euo pipefail
 
 work=$(mktemp -d /tmp/ntj-linux.XXXXXX)
@@ -16,7 +16,7 @@ cmake -S /src -B "$work/build" -G Ninja \
   -DNTJ_BUILD_HEADLESS_TEST=ON \
   -DCMAKE_INSTALL_PREFIX=/out/linux
 if [ -n "${NTJ_SKIP_TAP:-}" ]; then
-  cmake --build "$work/build" -j2 --target ntj-obs-capture unit_tests packed_tests panel_text_test switch_log_test stub_panel headless_test fake_frontend switch_log_obs_test switch_log_e2e_test
+  cmake --build "$work/build" -j2 --target ntj-obs-capture unit_tests packed_tests panel_text_test switch_log_test stub_panel headless_test fake_frontend switch_log_obs_test switch_log_e2e_test platform_test
 else
   cmake --build "$work/build" -j2
 fi
@@ -37,6 +37,7 @@ echo "== unit tests"
 timeout 120 "$work/build/unit_tests"
 timeout 120 "$work/build/packed_tests"
 timeout 200 "$work/build/switch_log_test"
+timeout 120 "$work/build/platform_test"
 
 plugin=/out/linux/ntj-obs-capture/bin/64bit/ntj-obs-capture.so
 data=/out/linux/ntj-obs-capture/data
@@ -69,4 +70,8 @@ echo "== the plugin in a real libobs: recording, checks of the files, CPU table"
 mkdir "$work/run"
 timeout 1200 xvfb-run -a -s "-screen 0 1280x720x24" \
   "$work/build/headless_test" "$plugin" "$data" "$work/run" /src/tests/verify_media.py
+
+echo "== packages"
+unset LD_LIBRARY_PATH # not the stand-in for the frontend
+bash /src/packaging/linux/package.sh /out/linux "$work/panel/ntj-obs-capture-panel.so" /out
 rm -rf "$work"

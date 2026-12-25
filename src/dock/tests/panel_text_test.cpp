@@ -1,7 +1,8 @@
-// The texts of the side panel: cut at a character, and no address or full path in them.
+// The texts of the side panel: cut at a character, and no address or full path in them. And where its file can be.
 #include <cstring>
 #include <string>
 
+#include "../panel_path.hpp"
 #include "../panel_text.hpp"
 #include "check.hpp"
 
@@ -16,8 +17,31 @@ static std::string cut(const std::string &text, size_t n)
 	return std::string(buf.c_str());
 }
 
+static void test_panel_path()
+{
+	using ntj::dock::panel_path;
+	auto files = [](const char *plugin) {
+		std::string all;
+		for (const std::string &f : panel_path(plugin).files)
+			all += f + "|";
+		return all;
+	};
+	DOCK_CHECK(files("C:/ProgramData/obs-studio/plugins/a-b/a-b.dll") ==
+		   "C:/ProgramData/obs-studio/plugins/a-b/a-b-panel.dll|C:/ProgramData/obs-studio/plugins/a-b/a-b/a-b-panel.dll|");
+	DOCK_CHECK(files("..\\plugins\\ab.dll") == "..\\plugins\\ab-panel.dll|..\\plugins\\ab/ab-panel.dll|");
+	DOCK_CHECK(files("/usr/lib/x86_64-linux-gnu/obs-plugins/ab.so") ==
+		   "/usr/lib/x86_64-linux-gnu/obs-plugins/ab-panel.so|/usr/lib/x86_64-linux-gnu/obs-plugins/ab/ab-panel.so|");
+	// macOS: a dot in a folder is not the ending of the file
+	DOCK_CHECK(files("/Users/a/plugins/ab.plugin/Contents/MacOS/ab") ==
+		   "/Users/a/plugins/ab.plugin/Contents/MacOS/ab-panel|/Users/a/plugins/ab.plugin/Contents/MacOS/ab/ab-panel|");
+	DOCK_CHECK(panel_path("/x.y/ab").module == "ab" && panel_path("/x/ab.so").module == "ab" && panel_path("ab.so").module == "ab");
+	DOCK_CHECK(files("ab.so") == "ab-panel.so|ab/ab-panel.so|");
+	DOCK_CHECK(files("") == "" && files("/usr/lib/") == "" && files("/usr/.so") == "");
+}
+
 int main()
 {
+	test_panel_path();
 	// put
 	DOCK_CHECK(cut("abc", 8) == "abc");
 	DOCK_CHECK(cut("abcdefgh", 8) == "abcdefg");
