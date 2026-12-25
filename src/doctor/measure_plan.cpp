@@ -48,11 +48,36 @@ std::string working_plugin(const std::vector<SectionEntry> &sections)
 		if (!e.ok)
 			continue;
 		for (const Workload &w : e.section.workloads) {
-			if (w.active)
+			if (w.active && w.kind != Kind::Receive)
 				return plugin_title(e.plugin);
 		}
 	}
 	return std::string();
+}
+
+Receiving receiving_now(const std::vector<SectionEntry> &sections)
+{
+	Receiving r;
+	for (const SectionEntry &e : sections) {
+		if (!e.ok)
+			continue;
+		for (const Workload &w : e.section.workloads) {
+			if (!w.active || w.kind != Kind::Receive)
+				continue;
+			r.pictures += w.count;
+			if (r.plugin.empty())
+				r.plugin = plugin_title(e.plugin);
+		}
+	}
+	return r;
+}
+
+std::string receiving_note(const Receiving &receiving)
+{
+	if (receiving.pictures <= 0)
+		return std::string();
+	return receiving.plugin + " was receiving cameras meanwhile. Their load is not part of the figures, but the figures "
+				  "are less sure than with no camera running.";
 }
 
 std::string refusal_reason(const Model &m)
@@ -77,6 +102,7 @@ MeasurePlan plan_measurement(const Model &m, const Timing &timing)
 {
 	MeasurePlan plan;
 	plan.timing = timing;
+	plan.receiving = receiving_now(m.sections);
 	std::vector<MeasureConfig> wanted;
 
 	// The settings that the plugins use, and OBS's own stream.

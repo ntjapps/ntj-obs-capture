@@ -38,16 +38,29 @@ struct MeasureConfig {
 	std::string label;  // for the progress text
 };
 
+// The pictures that are being received now, and the first plugin that receives one.
+struct Receiving {
+	int pictures = 0;
+	std::string plugin;
+};
+
 struct MeasurePlan {
 	Timing timing;
+	Receiving receiving; // when the plan was made
 	std::vector<MeasureConfig> configs;
 	int left_out = 0; // steps that did not fit into the time budget
 };
 
 EncodeSetup setup_of(const MeasureConfig &c);
 
-// The name of the first plugin whose section says that it works now ("NTJ Vertical"), or "".
+// The name of the first plugin whose section says that it works now ("NTJ Vertical"), or "". Receiving does not
+// count: a camera that is kept ready is received all the time, so measuring would never be possible.
 std::string working_plugin(const std::vector<SectionEntry> &sections);
+
+Receiving receiving_now(const std::vector<SectionEntry> &sections);
+
+// What the window says after a measurement that ran next to received cameras, or "".
+std::string receiving_note(const Receiving &receiving);
 
 // A reason why measuring must not start now, or "".
 std::string refusal_reason(const Model &m);

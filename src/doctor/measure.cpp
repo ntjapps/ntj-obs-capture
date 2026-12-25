@@ -370,6 +370,7 @@ Measurement measure_one(const MeasureConfig &cfg, int duration_ms, double idle_n
 		} else {
 			m.works = true;
 			uint64_t counted = packets - first_packets;
+			// The idle load holds whatever else OBS does all the time, cameras that are received among it.
 			if (first_seen && counted >= 1 && end_ns > first_ns && end_cpu >= first_cpu) {
 				double wall_s = static_cast<double>(end_ns - first_ns) / 1e9;
 				double used_ns = static_cast<double>(end_cpu - first_cpu) - static_cast<double>(end_feeder - first_feeder) -
@@ -505,6 +506,9 @@ void run(const std::shared_ptr<Measurer::Impl> &implp, MeasurePlan plan)
 			impl.on_results(results);
 		if (end_text.empty())
 			end_text = "Done in " + fmt_number(elapsed_ms() / 1000.0, 1) + " seconds.";
+		const std::string note = receiving_note(plan.receiving);
+		if (!note.empty())
+			end_text += " " + note;
 	}
 	// The window must see "done" together with the last picture of it: running() is asked when it draws.
 	{

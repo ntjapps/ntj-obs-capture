@@ -204,16 +204,51 @@ Ways collect_ways()
 	return w;
 }
 
+void first_module(void *param, obs_module_t *module)
+{
+	auto *out = static_cast<obs_module_t **>(param);
+	if (!*out)
+		*out = module;
+}
+
+// OBS's folder for the settings of plugins, which follows its portable mode. OBS tells it only as the folder of a
+// module (that folder plus the module's name), so any loaded module will do. "" when OBS has none.
+std::string module_config_root()
+{
+	obs_module_t *module = nullptr;
+	obs_enum_modules(first_module, &module);
+	if (!module)
+		return std::string();
+	char *own = obs_module_get_config_path(module, "");
+	if (!own)
+		return std::string();
+	std::string path = own;
+	bfree(own);
+	while (!path.empty() && (path.back() == '/' || path.back() == '\\'))
+		path.pop_back();
+	size_t cut = path.find_last_of("/\\");
+	return cut == std::string::npos ? std::string() : path.substr(0, cut);
+}
+
 } // namespace
 
 std::string config_folder()
 {
-	char *base = os_get_config_path_ptr("obs-studio/plugin_config/ntj-doctor");
-	if (!base)
-		return std::string();
-	std::string path = base;
-	bfree(base);
+	std::string path = module_config_root();
+	if (path.empty()) {
+		char *base = os_get_config_path_ptr("obs-studio/plugin_config");
+		if (!base)
+			return std::string();
+		path = base;
+		bfree(base);
+	}
+	path += "/ntj-doctor";
 	os_mkdirs(path.c_str());
+	// A portable OBS gives a path from its program folder; the drive, for the free space, needs the whole path.
+	if (char *full = os_get_abs_path_ptr(path.c_str())) {
+		path = full;
+		bfree(full);
+	}
 	return path;
 }
 

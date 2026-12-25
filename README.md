@@ -386,8 +386,8 @@ For this plugin it shows:
 The buttons:
 
 - **"Check again"** reads everything again. Press it once more after about 10 seconds: late frames can only be judged after some time.
-- **"Measure this PC"** tries the real video encoders with moving test pictures, for at most about 20 seconds. After that, rough estimates for encoders are replaced with measured numbers. It does not start while OBS streams or records or while an NTJ plugin is working, and it stops when one of them starts. For this plugin, a file that records counts as working. It does not try NVENC. While it runs, the button says "Cancel measuring". **Do not press it during a show.**
-- **"Save report"** writes a text file. Choose its place in "Report file". When that is empty, the file is `ntj-doctor-report.txt` in `%APPDATA%\obs-studio\plugin_config\ntj-doctor`. It has no keys, addresses or user names in it. It can show the names of your cameras, so look through it before you send it.
+- **"Measure this PC"** tries the real video encoders with moving test pictures, for at most about 20 seconds. After that, rough estimates for encoders are replaced with measured numbers. It does not start while OBS streams or records or while an NTJ plugin is working, and it stops when one of them starts. Receiving cameras does not count as working (for example a live phone of NTJ MCam), so you can measure while cameras are kept ready. The doctor then says that the figures are less sure, and stops if a camera comes or goes. For the best figures measure once without cameras. For this plugin, a file that records counts as working. It does not try NVENC. While it runs, the button says "Cancel measuring". **Do not press it during a show.**
+- **"Save report"** writes a text file. Choose its place in "Report file". When that is empty, the file is `ntj-doctor-report.txt` in `%APPDATA%\obs-studio\plugin_config\ntj-doctor` (a portable OBS: in `config\obs-studio\plugin_config\ntj-doctor` in its own folder). It has no keys, addresses or user names in it. It can show the names of your cameras, so look through it before you send it.
 
 More, for developers: [docs/doctor.md](docs/doctor.md).
 

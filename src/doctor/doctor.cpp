@@ -164,6 +164,7 @@ struct Window {
 	Measurer measurer;
 	FrameHistory frames;
 	bool was_measuring = false; // for the frame history, see note_measuring()
+	int received_at_start = 0;  // pictures that were being received when the measurement started
 
 	void refresh()
 	{
@@ -243,6 +244,7 @@ bool measure_clicked(obs_properties_t *, obs_property_t *, void *data)
 	if (refusal.empty()) {
 		std::shared_ptr<Notifier> notifier = w->notifier;
 		std::string cpu = m.pc.cpu_name, obs = m.obs.version;
+		w->received_at_start = plan.receiving.pictures;
 		started = w->measurer.start(
 			plan, [notifier] { notifier->poke(); },
 			[notifier, cpu, obs](const std::vector<Measurement> &results) {
@@ -291,8 +293,8 @@ bool save_report_clicked(obs_properties_t *, obs_property_t *, void *data)
 	std::lock_guard<std::mutex> lk(w->mx);
 	w->message_is_progress = false;
 	w->message = ok ? "Report saved as " + clean_text(file_name_of(path), 80) +
-				  ". It has no addresses, keys or passwords in it, but it does show the names of your cameras "
-				  "and phones. Look through it before you send it."
+				  ". It has no addresses, keys or passwords in it, but it does show the names that you gave to "
+				  "cameras, phones and stream destinations. Look through it before you send it."
 			: "The report could not be saved. Choose another file.";
 	if (!ok)
 		blog(LOG_WARNING, "%s the report could not be written", kLogPrefix);
@@ -345,13 +347,17 @@ obs_properties_t *window_properties(void *data)
 	if (!w)
 		return props;
 	w->take_new_results();
-	// A plugin that starts while the measurement runs would load the processor and spoil the figures. The
+	// A plugin that starts while the measurement runs would load the processor and spoil the figures, and so would
+	// a camera that comes or goes, because the load of the cameras is taken off as it was at the start. The
 	// measuring thread cannot ask the plugins (their sections are for the user interface thread), so it is
 	// looked at here, each time the window is drawn while measuring. That costs nothing while nothing is measured.
 	if (w->measurer.running()) {
-		std::string working = working_plugin(collect_sections());
+		std::vector<SectionEntry> sections = collect_sections();
+		std::string working = working_plugin(sections);
 		if (!working.empty())
 			w->measurer.cancel("Stopped because " + working + " started working. Nothing was kept.");
+		else if (receiving_now(sections).pictures != w->received_at_start)
+			w->measurer.cancel("Stopped because a camera started or stopped being received. Nothing was kept.");
 	}
 	w->note_measuring();
 	Measurer::Progress progress = w->measurer.progress();
