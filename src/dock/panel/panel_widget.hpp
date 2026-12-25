@@ -22,6 +22,7 @@ struct Colours {
 	const char *text;
 };
 Colours colours_of(int level);
+Colours colours_of_codec(int kind); // H.265 green, H.264 blue, everything else grey
 
 constexpr int kStaleMs = 5000;   // without a new state for this long: "State not up to date"
 constexpr int kArmMs = 4000;     // how long "Press again to stop" stays
@@ -42,8 +43,8 @@ protected:
 private:
 	struct Row {
 		QWidget *box;
-		QLabel *name, *state, *detail;
-		int level;
+		QLabel *name, *codec, *state, *detail;
+		int level, kind;
 	};
 
 	void tick();

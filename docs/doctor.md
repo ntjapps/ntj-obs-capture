@@ -37,7 +37,7 @@ The window is a private source, `ntj_doctor_window_<plugin>`, opened with `obs_f
 
 ## How a plugin adds its section
 
-1. Copy `src/doctor/` unchanged. Add to CMake the two static libraries as in this repository's `CMakeLists.txt`: `doctor_core` (everything without libobs) and `doctor_obs` (`collect.cpp`, `measure.cpp`, `doctor.cpp`; links libobs only). The plugin links `obs-frontend-api` too. For the Windows cross build that needs an import library for `obs-frontend-api.dll` and `obs-frontend-api.h` (see `docker/build-windows.sh`).
+1. Copy `src/doctor/` unchanged. Add to CMake the two static libraries as in this repository's `CMakeLists.txt`: `doctor_core` (everything without libobs) and `doctor_obs` (`collect.cpp`, `measure.cpp`, `doctor.cpp`; links libobs only). On macOS, `src/platform/doctor_sysinfo_mac.cpp` takes the place of `src/doctor/sysinfo.cpp`. The plugin links `obs-frontend-api` too. For the Windows cross build that needs an import library for `obs-frontend-api.dll` and `obs-frontend-api.h` (see `docker/build-windows.sh`).
 2. Write the section provider: a pure function that returns an `ntj::doctor::Section` from the plugin's own settings. Test it without libobs.
 3. In the module file:
 
@@ -103,7 +103,7 @@ Note fields: `level` (`ok`, `advice` or `warning`) and `text` (at most 240 bytes
 Example:
 
 ```json
-{"plugin":"mcam","plugin_version":"0.1.0","contract":1,
+{"plugin":"mcam","plugin_version":"0.1.2","contract":1,
  "state":"2 phones reached, 1 live.",
  "workloads":[{"kind":"receive","label":"Cam 1 (SRT)","count":1,"width":1280,"height":720,"fps":30,"bitrate_kbps":6000,"active":true}],
  "network_down_kbps":6000,
@@ -154,7 +154,7 @@ It encodes a few seconds of moving synthetic pictures from memory with the real 
 
 ### The verdict
 
-`projected = processor use now + the planned share of every workload that is not active yet` (OBS's own stream included). "Tight" from 70%, "Too much for this PC" from 90%. The processor use now is converted from the reading to work: with 4 cores and 8 threads the capacity is 5 cores, and `busy = reading * 8; work = min(busy, 4) + max(0, busy - 4) * (5 - 4) / (8 - 4); now = work / 5`. So 50% is 80%, 57% is 83% (not 91%), 75% is 90% and 100% is 100%; without hyper-threading the reading is used as it is. The window's total says "83% of what this processor can do now, which Task Manager shows as 57%". Also considered: lagged or skipped frames in the last seconds (1% and 5%, after at least 120 frames; with fewer, for example when the window has just opened and there is only one reading, the verdict says "Late frames are not checked yet. Press Check again in 10 seconds." and the headline is "Fine as far as it is known"), render time against frame time (70% and 100%), frames dropped on the network (1% and 5%), disk left for a plugin's disk path (under 2 hours and under 30 minutes), and warnings in a plugin's notes (at least "Tight").
+`projected = processor use now + the planned share of every workload that is not active yet` (OBS's own stream included). "Tight" from 70%, "Too much for this PC" from 90%. The processor use now is converted from the reading to work: with 4 cores and 8 threads the capacity is 5 cores, and `busy = reading * 8; work = min(busy, 4) + max(0, busy - 4) * (5 - 4) / (8 - 4); now = work / 5`. So 50% is 80%, 57% is 83% (not 91%), 75% is 90% and 100% is 100%; without hyper-threading the reading is used as it is. The window's total says "83% of what this processor can do now, which Task Manager shows as 57%" ("Activity Monitor" on macOS, "the system monitor" on Linux). Also considered: lagged or skipped frames in the last seconds (1% and 5%, after at least 120 frames; with fewer, for example when the window has just opened and there is only one reading, the verdict says "Late frames are not checked yet. Press Check again in 10 seconds." and the headline is "Fine as far as it is known"), render time against frame time (70% and 100%), frames dropped on the network (1% and 5%), disk left for a plugin's disk path (under 2 hours and under 30 minutes), and warnings in a plugin's notes (at least "Tight").
 
 ## Lifetime
 

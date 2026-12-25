@@ -233,6 +233,14 @@ At the top, one coloured word for the whole recorder:
 
 Under the word are the time since the start, how many files record and their size. Then a box with a warning when there is one. Then each file of the recording: the name of its camera or scene, one coloured word and a line with the lost pictures, the encoder and the size.
 
+Next to the name of a file that is being recorded is a small round label with its **video format**, taken from the encoder that really runs (the setting is only a wish: without a graphics chip for it, H.265 becomes H.264):
+
+| Label | Colour |
+|---|---|
+| "H.265" (HEVC) | green |
+| "H.264" | blue |
+| anything else | grey, with its name |
+
 | Word of a file | Colour | Meaning |
 |---|---|---|
 | "Recording" | green | All is well |
@@ -915,14 +923,16 @@ The machines of GitHub have no graphics card and no camera. "OBS starts" means: 
 |---|---|---|
 | Windows | OBS 33.0.3 starts on Windows Server 2022. The installer in Wine. | A real streaming PC, the installer on real Windows |
 | Ubuntu 26.04 | Unit tests and all tests in a real libobs 32.1. OBS 33.0.3 (`.deb` of the OBS project) and OBS 32.1.0 (Ubuntu) start, each with the `.deb` and with the `.tar.gz`. | A desktop with Wayland or a graphics card, other distributions, other versions of Ubuntu, Flatpak |
-| macOS | OBS 33.0.3 starts on macOS 15 on Apple Silicon and on Intel, with the `.pkg` installed for the user. The unit tests and the tests of the panel, on both kinds of processor (Intel also through Rosetta). On both it records a plain colour picture. | A Mac with a screen and a user: the steps in System Settings, macOS 13, 14 and 26, a long session, Apple's video encoder (not used) |
+| macOS | OBS 33.0.3 starts on macOS 15 on Apple Silicon and on Intel, with the `.pkg` installed for the user. The unit tests and the tests of the panel, on both kinds of processor (Intel also through Rosetta). On both it records a plain colour picture, with OBS's own preview switched off (see below). | A Mac with a screen and a user: the steps in System Settings, macOS 13, 14 and 26, a long session, Apple's video encoder (not used) |
+
+**About the Mac with an Intel processor:** it has no graphics card, and OBS's own preview took about 27 of the 33 ms that OBS has for a picture, before anything was recorded. With the preview on, the test file lost 24% of its pictures (170 of 713), and the panel said so. A Mac that is this slow is too slow for this plugin with the preview on. So the test records with the preview off (in OBS: right click on the preview, "Enable Preview"). How a real Mac does was not measured.
 
 And by part:
 
 | Part | Tested | Not tested |
 |---|---|---|
 | Windows DLL | Compiled, imports and exports checked. Loaded into OBS 33.0.3 on a Windows machine of GitHub without a graphics card, where it records a colour picture (canvas path, x264) | **A real streaming PC.** A camera (the direct path) on Windows. Thread priority, keeping awake and message boxes are not checked. |
-| Side panel | Its own tests on Linux, Windows and macOS. In OBS 33.0.3 on the machines of GitHub: hidden at first, docked again at the next start, Start, Stop with two presses, Settings, the disk time, no folder shown, light and dark theme, and OBS works with a broken panel file | A real PC, dragging it by hand, a later OBS |
+| Side panel | Its own tests on Linux, Windows and macOS. In OBS 33.0.3 on the machines of GitHub: hidden at first, docked again at the next start, Start, Stop with two presses, Settings, the disk time, the label "H.264" while a file records, no folder shown, light and dark theme, and OBS works with a broken panel file | The label "H.265" with a real encoder: it is only tested with made-up states. A real PC, dragging it by hand, a later OBS |
 | Installer | In Wine only | Real Windows |
 | Encoders | x264; the order and the way out with a stand-in | **Quick Sync, NVENC, AMF: never run.** Their settings are from OBS's source. Expect that one of them needs a change on first use. |
 | Cameras | Test cameras made by the test: many formats, sizes, rates and delays, 8 at once | Real cameras, the phone source of ntj-obs-mcam |
@@ -933,7 +943,7 @@ And by part:
 
 In more detail, what `./build.sh linux` checks:
 
-- **The side panel:** its own tests without a screen; what it is told for each state of the recorder (also the disk time and that no folder is in it), in unit tests; and in a real libobs with a stand-in for the panel: that reading never waits for a lock, Start, Stop and Settings, a panel that does not fit, a dock name that is taken, and that the panel goes before the files are finished when OBS closes.
+- **The side panel:** its own tests without a screen; what it is told for each state of the recorder (also the disk time, the format of each file and that no folder is in it), in unit tests; and in a real libobs with a stand-in for the panel: that reading never waits for a lock, Start, Stop and Settings, a panel that does not fit, a dock name that is taken, and that the panel goes before the files are finished when OBS closes.
 - **Unit tests (without OBS):** the doctor's section (workloads, settings, measured and estimated disk, lost pictures, 8 items, nothing ticked, a round trip through the doctor's strict reader), the lost-pictures watch and its meter, which message waits while OBS streams, the H.265 chain, the guard (its allowance for a PC that lagged before, half rate, ending only with a stream, giving up, the streams of other plugins), the message queue, the message for missing sources, file names (forbidden characters, reserved names, length, equal names), sizes and rates, the encoder order with a stand-in list (the three encoders that crash OBS with pictures from memory are never offered), the disk rule, the status texts, the SSSE3 routines against plain C, the time line of the own sound, and small files on a full disk (two saves in a row change neither the file nor its `.bak`).
 - **The direct path (`tests/tap_test.cpp`):** timing, rates, formats (also 4:2:2, YUY2, YVYU, UYVY and BGRA) and which way each takes, the 3:2 reduction, the conversion at the same size, upright and square cameras, sizes that do not come out even (1366x768, 2340x1080: no black line at an edge), a camera that is turned or changes its size, format or range while recorded, a deleted source, 8 cameras at once. Its pacing, also with a delay that rises for good, and a 60 fps camera at half rate.
 - **The real plugin in a real libobs** (software OpenGL, a stand-in for OBS's window), with the files checked by ffprobe and ffmpeg:

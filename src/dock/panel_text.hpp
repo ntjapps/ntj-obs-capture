@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <string>
 
+#include "ntj_panel_api.h"
+
 namespace ntj {
 namespace dock {
 
@@ -19,6 +21,12 @@ template<size_t N> void put(char (&dst)[N], const std::string &text)
 // the text becomes "(hidden)". A path can hold spaces, so it takes the rest of the line, up to a character that no
 // file name of Windows holds, or up to the ' that closes it.
 std::string hide_private(const std::string &text);
+
+// The label for a codec as OBS names it ("h264", "hevc", "av1", ...: obs_encoder_get_codec). "" gives no label.
+ntj_panel_codec codec_label(const std::string &obs_codec);
+
+// Gives the panel as much of the state as it has room for (out->size). 0 when that is too little for any panel.
+int32_t hand_over(const ntj_panel_state &state, ntj_panel_state *out);
 
 } // namespace dock
 } // namespace ntj

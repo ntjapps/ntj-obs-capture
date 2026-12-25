@@ -3006,7 +3006,7 @@ static std::string texts_of(const ntj_panel_state &s)
 {
 	std::string all = std::string(s.headline) + "\n" + s.summary + "\n" + s.warning + "\n" + s.note;
 	for (uint32_t i = 0; i < s.row_count && i < NTJ_PANEL_ROWS; i++)
-		all += std::string("\n") + s.rows[i].name + "|" + s.rows[i].state + "|" + s.rows[i].detail;
+		all += std::string("\n") + s.rows[i].name + "|" + s.rows[i].state + "|" + s.rows[i].detail + "|" + s.codecs[i].name;
 	return all;
 }
 static std::string g_seen; // the texts of every state that was read
@@ -3115,6 +3115,9 @@ static void test_panel(const std::string &plugin)
 	s = panel_read_now();
 	CHECK(s.can_start == 0 && s.can_stop == 1);
 	CHECK(std::string(s.rows[0].name) == "Panel cam" && std::string(s.rows[1].name) == "Panel screen", "%s", texts_of(s).c_str());
+	for (int i = 0; i < 2; i++)
+		CHECK(s.codecs[i].kind == NTJ_CODEC_H264 && std::string(s.codecs[i].name) == "H.264", "%s", texts_of(s).c_str());
+	CHECK(s.codecs[2].kind == NTJ_CODEC_NONE);
 	CHECK(has(s.summary, "Time 0:00:") && has(s.summary, "2 of 2 files"), "%s", s.summary);
 	CHECK(wait_panel([](const ntj_panel_state &n) { return has(n.rows[0].detail, "obs_x264") && has(n.rows[0].detail, "lost "); },
 			 10000));
@@ -3139,6 +3142,7 @@ static void test_panel(const std::string &plugin)
 		[](const ntj_panel_state &n) { return std::string(n.headline) == "Not recording" && n.row_count == 0; }, 20000));
 	CHECK(wait_until(idle, 15000));
 	const std::string dir = newest_session();
+	CHECK(panel_read_now().codecs[0].kind == NTJ_CODEC_NONE);
 	CHECK(num(verify(dir + "/Panel cam.mp4"), "opens") == 1 && num(verify(dir + "/Panel screen.mp4"), "opens") == 1);
 
 	step("no folder and no path in anything that the panel was given");

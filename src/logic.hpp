@@ -288,6 +288,7 @@ std::string missing_message(const std::vector<std::string> &names);
 // What the side panel needs to know of one file.
 struct PanelItem {
 	std::string name, reason, encoder, silent_since; // encoder: only while it records
+	std::string codec; // of that encoder, as OBS names it; only while it records
 	ItemState state = ItemState::Waiting;
 	bool silent = false, losing = false, ever_lost = false, cannot_convert = false;
 	double percent = 0;                      // of the pictures of the file that were lost

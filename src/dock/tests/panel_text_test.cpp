@@ -6,6 +6,8 @@
 #include "../panel_text.hpp"
 #include "check.hpp"
 
+using ntj::dock::codec_label;
+using ntj::dock::hand_over;
 using ntj::dock::hide_private;
 using ntj::dock::put;
 
@@ -90,6 +92,44 @@ int main()
 				 "No connection. Check the internet and the server address.", "Since 12:30", "/", "C:",
 				 "A: B", "a // b", "see //  here", ""})
 		DOCK_CHECK(hide_private(keep) == keep);
+
+	// the codec as OBS names it
+	struct {
+		const char *obs, *name;
+		int kind;
+	} const codecs[] = {{"h264", "H.264", NTJ_CODEC_H264}, {"hevc", "H.265", NTJ_CODEC_H265},
+			    {"h265", "H.265", NTJ_CODEC_H265}, {"av1", "AV1", NTJ_CODEC_OTHER},
+			    {"prores", "PRORES", NTJ_CODEC_OTHER}, {"", "", NTJ_CODEC_NONE}, {"/\n", "", NTJ_CODEC_NONE}};
+	for (const auto &c : codecs) {
+		const ntj_panel_codec label = codec_label(c.obs);
+		DOCK_CHECK(label.kind == c.kind && std::string(label.name) == c.name);
+	}
+	DOCK_CHECK(std::string(codec_label(std::string(100, 'x')).name).size() == sizeof(ntj_panel_codec::name) - 1);
+
+	// a panel of any age: nothing is written behind the room that it has
+	ntj_panel_state full = {};
+	full.size = sizeof(full);
+	full.row_count = 1;
+	put(full.rows[7].detail, "the last row");
+	full.codecs[0] = codec_label("hevc");
+	for (const uint32_t room : {NTJ_PANEL_STATE_FIRST, (uint32_t)sizeof(full)}) {
+		ntj_panel_state got = {};
+		got.size = room;
+		DOCK_CHECK(hand_over(full, &got) == 1);
+		DOCK_CHECK(got.size == room && got.row_count == 1 && std::string(got.rows[7].detail) == "the last row");
+		DOCK_CHECK(got.codecs[0].kind == (room == sizeof(full) ? NTJ_CODEC_H265 : NTJ_CODEC_NONE));
+	}
+	{
+		struct {
+			ntj_panel_state state;
+			char behind[8];
+		} newer = {};
+		newer.state.size = sizeof(newer);
+		DOCK_CHECK(hand_over(full, &newer.state) == 1);
+		DOCK_CHECK(newer.state.size == sizeof(full) && newer.behind[0] == 0);
+		newer.state.size = NTJ_PANEL_STATE_FIRST - 1;
+		DOCK_CHECK(hand_over(full, &newer.state) == 0);
+	}
 
 	return dock_check::result("panel_text_test");
 }

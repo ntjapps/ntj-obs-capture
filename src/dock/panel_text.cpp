@@ -114,5 +114,37 @@ std::string hide_private(const std::string &text)
 	return out;
 }
 
+ntj_panel_codec codec_label(const std::string &obs_codec)
+{
+	ntj_panel_codec label = {};
+	std::string name;
+	for (const char c : obs_codec) {
+		if (is_alnum(c))
+			name += c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c;
+	}
+	label.kind = NTJ_CODEC_OTHER;
+	if (name.empty()) {
+		label.kind = NTJ_CODEC_NONE;
+	} else if (name == "H264" || name == "AVC") {
+		label.kind = NTJ_CODEC_H264;
+		name = "H.264";
+	} else if (name == "HEVC" || name == "H265") {
+		label.kind = NTJ_CODEC_H265;
+		name = "H.265";
+	}
+	put(label.name, name);
+	return label;
+}
+
+int32_t hand_over(const ntj_panel_state &state, ntj_panel_state *out)
+{
+	const size_t room = out->size < sizeof(state) ? out->size : sizeof(state);
+	if (room < NTJ_PANEL_STATE_FIRST)
+		return 0;
+	std::memcpy(static_cast<void *>(out), &state, room);
+	out->size = (uint32_t)room;
+	return 1;
+}
+
 } // namespace dock
 } // namespace ntj

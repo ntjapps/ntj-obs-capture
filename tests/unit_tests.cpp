@@ -1519,8 +1519,10 @@ static PanelItem panel_item(const char *name, ItemState state = ItemState::Recor
 	PanelItem it;
 	it.name = name;
 	it.state = state;
-	if (state == ItemState::Recording)
+	if (state == ItemState::Recording) {
 		it.encoder = "obs_x264";
+		it.codec = "h264";
+	}
 	it.slots = 100;
 	it.bytes = 1024 * 1024;
 	return it;
@@ -1605,6 +1607,25 @@ static void panel_recording()
 	f.note = "Not found in this scene collection: Old cam.";
 	s = shown(f);
 	CHECK(s.level == NTJ_WARN && has(s.warning, "Old cam"));
+}
+
+// The label for the codec: of each file that is recorded, and of no other.
+static void panel_codec()
+{
+	PanelFacts f = recording_facts();
+	f.items.push_back(panel_item("Camera three"));
+	f.items[1].codec = "hevc";
+	f.items[2].codec = "av1";
+	ntj_panel_state s = shown(f);
+	CHECK(s.codecs[0].kind == NTJ_CODEC_H264 && s.codecs[1].kind == NTJ_CODEC_H265 && s.codecs[2].kind == NTJ_CODEC_OTHER);
+	CHECK_STR(s.codecs[0].name, "H.264");
+	CHECK_STR(s.codecs[1].name, "H.265");
+	CHECK_STR(s.codecs[2].name, "AV1");
+	CHECK(s.codecs[3].kind == NTJ_CODEC_NONE);
+	for (ItemState state : {ItemState::Waiting, ItemState::Ended, ItemState::Failed}) {
+		f.items[1].state = state;
+		CHECK(shown(f).codecs[1].kind == NTJ_CODEC_NONE);
+	}
 }
 
 static void panel_trouble()
@@ -1798,6 +1819,7 @@ int main()
 	sound_window();
 	panel_idle();
 	panel_recording();
+	panel_codec();
 	panel_trouble();
 	panel_disk();
 	disk_time();

@@ -10,6 +10,8 @@ expect badge RECORDING
 expect summary 1 of 1 files
 expect rows Panel colour
 expect rows Recording
+# the codec of the file, from the encoder that OBS runs (without a graphics card always x264)
+expect row-codec H.264
 expect note Disk time left:
 # neither the recording folder nor another path
 no-text runneradmin
@@ -27,5 +29,6 @@ click stop
 wait 8000
 expect badge Not recording
 expect-button stop Stop
+no-text H.264
 grab stopped
 close

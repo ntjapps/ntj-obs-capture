@@ -30,6 +30,18 @@ Colours colours_of(int level)
 	}
 }
 
+Colours colours_of_codec(int kind)
+{
+	switch (kind) {
+	case NTJ_CODEC_H265:
+		return {"#1b6e2e", "#ffffff"};
+	case NTJ_CODEC_H264:
+		return {"#1a5a9e", "#ffffff"};
+	default:
+		return {"#4a5058", "#ffffff"};
+	}
+}
+
 namespace {
 
 const char *kStop = "Stop";
@@ -73,9 +85,8 @@ void set_style(QWidget *widget, const QString &style)
 		widget->setStyleSheet(style);
 }
 
-QString coloured(int level, const char *extra)
+QString coloured(const Colours &c, const char *extra)
 {
-	const Colours c = colours_of(level);
 	return QStringLiteral("QLabel { background-color: %1; color: %2; border-radius: 4px; %3 }")
 		.arg(QLatin1String(c.back), QLatin1String(c.text), QLatin1String(extra));
 }
@@ -87,6 +98,20 @@ QLabel *new_label(QWidget *parent, const char *name)
 	label->setTextFormat(Qt::PlainText); // names and messages are not trusted
 	label->setWordWrap(true);
 	label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+	return label;
+}
+
+// A small round label at the end of the line with the name: another shape than the word of the state below it.
+QLabel *new_codec_label(QWidget *parent)
+{
+	auto *label = new QLabel(parent);
+	label->setObjectName(QStringLiteral("ntj-row-codec"));
+	label->setTextFormat(Qt::PlainText);
+	label->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+	QFont bold;
+	bold.setBold(true);
+	label->setFont(bold);
+	label->setVisible(false);
 	return label;
 }
 
@@ -144,8 +169,13 @@ Panel::Panel(const ntj_panel_host &host) : host_(host)
 		row.name->setFont(bold);
 		row.state = new_label(row.box, "ntj-row-state");
 		row.detail = new_label(row.box, "ntj-row-detail");
-		row.level = -1;
-		lines->addWidget(row.name);
+		row.level = row.kind = -1;
+		row.codec = new_codec_label(row.box);
+		auto *head = new QHBoxLayout;
+		head->setSpacing(6);
+		head->addWidget(row.name, 1);
+		head->addWidget(row.codec, 0, Qt::AlignTop);
+		lines->addLayout(head);
 		lines->addWidget(row.state);
 		lines->addWidget(row.detail);
 		row.box->setVisible(false);
@@ -257,7 +287,8 @@ void Panel::read()
 	} catch (...) {
 		filled = 0;
 	}
-	if (filled == 1 && s.size == sizeof(s)) {
+	// an older plugin fills less: the rest stays 0
+	if (filled == 1 && s.size >= NTJ_PANEL_STATE_FIRST && s.size <= sizeof(s)) {
 		last_good_.start();
 		apply(s);
 	} else if (last_good_.elapsed() > kStaleMs) {
@@ -275,7 +306,7 @@ void Panel::set_badge(const QString &text, int level)
 	const QString css = QStringLiteral("padding: 8px; font-weight: bold; font-size: %1pt;")
 				    .arg(static_cast<int>((size > 0 ? size : 10.0) * 1.6 + 0.5));
 	const QByteArray extra = css.toLatin1();
-	set_style(badge_, coloured(level, extra.constData()));
+	set_style(badge_, coloured(colours_of(level), extra.constData()));
 }
 
 void Panel::show_stale()
@@ -296,7 +327,7 @@ void Panel::apply(const ntj_panel_state &s)
 	const int warning_level = s.level == NTJ_BAD ? NTJ_BAD : NTJ_WARN;
 	if (warning_level != warning_level_) {
 		warning_level_ = warning_level;
-		set_style(warning_, coloured(warning_level, "padding: 6px; font-weight: bold;"));
+		set_style(warning_, coloured(colours_of(warning_level), "padding: 6px; font-weight: bold;"));
 	}
 	warning_->setVisible(!warning.isEmpty());
 
@@ -314,8 +345,24 @@ void Panel::apply(const ntj_panel_state &s)
 		row.detail->setVisible(!detail.isEmpty());
 		if (row.level != s.rows[i].level) {
 			row.level = s.rows[i].level;
-			set_style(row.state, coloured(row.level, "padding: 2px 6px; font-weight: bold;"));
+			set_style(row.state, coloured(colours_of(row.level), "padding: 2px 6px; font-weight: bold;"));
 		}
+		const QString codec = text_of(s.codecs[i].name);
+		const bool has_codec = s.codecs[i].kind != NTJ_CODEC_NONE && !codec.isEmpty();
+		if (has_codec) {
+			if (row.kind != s.codecs[i].kind) {
+				row.kind = s.codecs[i].kind;
+				set_style(row.codec, coloured(colours_of_codec(row.kind),
+							      "padding: 1px 7px; border: 1px solid #ffffff; border-radius: 8px;"));
+			}
+			// never so wide that the name has no room
+			const QFontMetrics metrics = row.codec->fontMetrics();
+			const QString fitting =
+				metrics.elidedText(codec, Qt::ElideRight, metrics.horizontalAdvance(QStringLiteral("MMMMMM")));
+			if (row.codec->text() != fitting)
+				row.codec->setText(fitting);
+		}
+		row.codec->setVisible(has_codec);
 		row.box->setVisible(true);
 	}
 

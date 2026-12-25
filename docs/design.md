@@ -96,6 +96,8 @@ OBS plugins that draw their own windows need Qt built with Microsoft's compiler.
 - The panel asks, the plugin never pushes. `session::panel_facts` takes the lock of the sessions and the lock of the recording with try_lock, so a start in progress cannot make the window wait; a read that fails is tried again. It joins no thread and asks the disk nothing: the free space is the figure that the recording's own thread noted.
 - The disk time is the free space above 2 GB divided by how fast all files grew in the last 10 to 60 seconds that the panel saw (`DiskTime` in `src/logic.cpp`).
 - Start, Stop and Settings are the calls of the Tools menu, the hotkey and the settings window.
+- The label for the codec is `obs_encoder_get_codec` of the encoder that the file has, asked once when that encoder is made, and given to the panel only while the file records. H.265 is green, H.264 blue, everything else grey, and the name is always written.
+- New fields go to the end of `ntj_panel_state`. The panel says how much room it has and the plugin how much it filled, so a panel and a plugin of different age still work together (`hand_over` in `src/dock/panel_text.cpp`).
 - Texts are cut to the fixed fields, and addresses and paths are taken out before they reach the panel.
 - `src/dock/` is shared with ntj-obs-vertical.
 

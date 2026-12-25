@@ -35,6 +35,7 @@ struct Fake {
 	ntj_panel_state state = {};
 	int reads = 0, starts = 0, stops = 0, settings = 0;
 	bool busy = false, throws = false;
+	uint32_t size = sizeof(ntj_panel_state); // how much of the state the plugin knows
 };
 Fake g;
 
@@ -46,8 +47,8 @@ int32_t fake_read(void *ctx, ntj_panel_state *out)
 		throw std::runtime_error("read");
 	if (f->busy)
 		return 0;
-	*out = f->state;
-	out->size = sizeof(*out);
+	std::memcpy(static_cast<void *>(out), &f->state, f->size < sizeof(*out) ? f->size : sizeof(*out));
+	out->size = f->size;
 	return 1;
 }
 void fake_start(void *ctx)
@@ -182,14 +183,81 @@ void palette(bool dark)
 	QApplication::setPalette(p);
 }
 
+double contrast_of(const ntj::panel::Colours &c)
+{
+	const double a = luminance(c.back), b = luminance(c.text);
+	return (std::fmax(a, b) + 0.05) / (std::fmin(a, b) + 0.05);
+}
+
+void codec(int row, int kind, const char *name)
+{
+	g.state.codecs[row].kind = kind;
+	set(g.state.codecs[row].name, name);
+}
+
 void test_colours()
 {
 	for (int level = NTJ_NEUTRAL; level <= NTJ_BAD; level++) {
 		const ntj::panel::Colours c = ntj::panel::colours_of(level);
-		const double a = luminance(c.back), b = luminance(c.text);
-		const double contrast = (std::fmax(a, b) + 0.05) / (std::fmin(a, b) + 0.05);
-		DOCK_CHECK(contrast >= 4.5);
+		DOCK_CHECK(contrast_of(c) >= 4.5);
 	}
+	for (int kind = NTJ_CODEC_OTHER; kind <= NTJ_CODEC_H265; kind++)
+		DOCK_CHECK(contrast_of(ntj::panel::colours_of_codec(kind)) >= 4.5);
+}
+
+// H.265 is green, H.264 blue, everything else grey; the name is always there, and no label without a codec in use.
+void test_codecs(QWidget *panel)
+{
+	const QColor green(QLatin1String(ntj::panel::colours_of_codec(NTJ_CODEC_H265).back));
+	const QColor blue(QLatin1String(ntj::panel::colours_of_codec(NTJ_CODEC_H264).back));
+	const QColor grey(QLatin1String(ntj::panel::colours_of_codec(NTJ_CODEC_OTHER).back));
+	DOCK_CHECK(green.green() > green.red() + 60 && green.green() > green.blue() + 60);
+	DOCK_CHECK(blue.blue() > blue.red() + 60 && blue.blue() > blue.green() + 60);
+	DOCK_CHECK(std::abs(grey.red() - grey.blue()) < 20 && std::abs(grey.red() - grey.green()) < 20);
+
+	live_state(4);
+	codec(0, NTJ_CODEC_H265, "H.265");
+	codec(1, NTJ_CODEC_H264, "H.264");
+	codec(2, NTJ_CODEC_OTHER, "AV1");
+	for (int width : {180, 400}) {
+		panel->resize(width, 640);
+		reread(panel);
+		DOCK_CHECK(fits(panel));
+		const QList<QLabel *> labels = panel->findChildren<QLabel *>(QStringLiteral("ntj-row-codec"));
+		DOCK_CHECK(labels.size() == 8);
+		if (labels.size() != 8)
+			return;
+		static const char *const names[] = {"H.265", "H.264", "AV1"};
+		const QColor colours[] = {green, blue, grey};
+		for (int i = 0; i < 3; i++) {
+			DOCK_CHECK(labels[i]->isVisible() && labels[i]->text() == QLatin1String(names[i]));
+			DOCK_CHECK(labels[i]->width() >= labels[i]->sizeHint().width()); // nothing is cut
+			// what is really drawn, between the edge and the text
+			const QImage drawn = labels[i]->grab().toImage();
+			DOCK_CHECK(drawn.pixelColor(static_cast<int>(4 * drawn.devicePixelRatio()), drawn.height() / 2) == colours[i]);
+		}
+		DOCK_CHECK(!labels[3]->isVisible());
+	}
+
+	codec(0, NTJ_CODEC_H264, "H.264"); // another encoder after a new start
+	codec(1, NTJ_CODEC_NONE, "");
+	codec(2, 99, "WWWWWWWWWWWWWWWWWWWWWWWWWWW");
+	panel->resize(180, 640);
+	reread(panel);
+	const QList<QLabel *> labels = panel->findChildren<QLabel *>(QStringLiteral("ntj-row-codec"));
+	DOCK_CHECK(labels[0]->text() == QStringLiteral("H.264") && labels[0]->styleSheet().contains(blue.name()));
+	DOCK_CHECK(!labels[1]->isVisible());
+	DOCK_CHECK(labels[2]->isVisible() && labels[2]->styleSheet().contains(grey.name()) && fits(panel));
+
+	// a plugin that is older than the panel says nothing about codecs, everything else is shown
+	g.size = NTJ_PANEL_STATE_FIRST;
+	reread(panel);
+	DOCK_CHECK(shown(label(panel, "ntj-badge")) == QStringLiteral("LIVE"));
+	for (QLabel *l : labels)
+		DOCK_CHECK(!l->isVisible());
+	g.size = sizeof(ntj_panel_state);
+	reread(panel);
+	DOCK_CHECK(labels[0]->isVisible());
 }
 
 void test_create_refused()
@@ -496,6 +564,9 @@ void pictures(QWidget *panel, const QString &dir)
 		palette(dark);
 		for (int width : {180, 340}) {
 			live_state(4);
+			codec(0, NTJ_CODEC_H265, "H.265");
+			codec(1, NTJ_CODEC_H264, "H.264");
+			codec(2, NTJ_CODEC_OTHER, "AV1");
 			g.state.level = NTJ_WARN;
 			set(g.state.warning, "Not applied yet: size. Press Stop, then Start.");
 			panel->resize(width, 640);
@@ -539,6 +610,7 @@ int main(int argc, char **argv)
 		test_reading(panel.get());
 		test_states(panel.get());
 		test_sizes(panel.get());
+		test_codecs(panel.get());
 		test_stop(panel.get());
 		test_start_and_settings(panel.get());
 		test_busy(panel.get());

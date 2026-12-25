@@ -1,6 +1,7 @@
 #include "dock_host.hpp"
 
 #include "panel_path.hpp"
+#include "panel_text.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs-module.h>
@@ -14,6 +15,14 @@ namespace dock {
 namespace {
 ntj_panel_detach_fn g_detach = nullptr; // set while the dock exists
 std::string g_id;
+Spec g_spec;
+
+// The panel can be older or newer than the plugin: it gets what it has room for.
+int32_t read_state(void *ctx, ntj_panel_state *out)
+{
+	ntj_panel_state state = {};
+	return g_spec.read(ctx, &state) == 1 ? hand_over(state, out) : 0;
+}
 } // namespace
 
 bool add(const Spec &spec)
@@ -49,7 +58,8 @@ bool add(const Spec &spec)
 		host.abi = NTJ_PANEL_ABI;
 		host.size = sizeof(host);
 		host.ctx = spec.ctx;
-		host.read = spec.read;
+		g_spec = spec;
+		host.read = read_state;
 		host.start = spec.start;
 		host.stop = spec.stop;
 		host.open_settings = spec.open_settings;

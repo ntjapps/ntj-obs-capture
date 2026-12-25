@@ -358,6 +358,7 @@ struct Item {
 	std::vector<EncoderSpec> chain; // first choice first; the next one is used when one does not start
 	size_t chain_idx = 0;
 	std::string encoder;            // the one that records
+	std::string codec;              // ... and what it makes ("h264", "hevc")
 
 	ItemState state = ItemState::Waiting;
 	std::string reason;
@@ -798,6 +799,8 @@ public:
 		if (spec.id == "obs_x264" && !it.canvas_path)
 			it.prio.attach(video);
 		it.encoder = spec.id;
+		const char *codec = obs_encoder_get_codec(it.venc);
+		it.codec = codec ? codec : "";
 		return "";
 	}
 
@@ -2006,8 +2009,10 @@ bool panel_facts(PanelFacts &f)
 		p.name = it->name;
 		p.state = it->state;
 		p.reason = it->reason;
-		if (it->state == ItemState::Recording) // written before the state said so
+		if (it->state == ItemState::Recording) { // written before the state said so
 			p.encoder = it->encoder;
+			p.codec = it->codec;
+		}
 		p.silent = it->silent;
 		if (p.silent)
 			p.silent_since = it->silent_since;

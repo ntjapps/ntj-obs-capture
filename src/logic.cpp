@@ -680,6 +680,8 @@ ntj_panel_state panel_state(const PanelFacts &f, DiskTime &disk)
 			add(it.encoder);
 		if (it.bytes)
 			add(format_bytes(it.bytes));
+		if (it.state == ItemState::Recording) // only what is really being recorded
+			out.codecs[out.row_count - 1] = ntj::dock::codec_label(it.codec);
 		put(row.name, hide_private(it.name));
 		put(row.state, state);
 		put(row.detail, hide_private(detail));
