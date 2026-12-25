@@ -1,5 +1,5 @@
 ; Windows installer (NSIS). Built by docker/build-windows.sh:
-;   makensis -DVERSION=0.1.0 -DFILES=<folder with the plugin> -DOUTPUT=<installer.exe> [-DPANEL] windows.nsi
+;   makensis -DVERSION=0.1.2 -DFILES=<folder with the plugin> -DOUTPUT=<installer.exe> [-DPANEL] windows.nsi
 ; -DPANEL: the folder also has the side panel, <plugin>-panel.dll
 ; Silent: installer.exe /S and "C:\ProgramData\obs-studio\plugins\ntj-obs-capture\uninstall.exe" /S
 

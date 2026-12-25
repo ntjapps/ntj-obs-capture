@@ -252,3 +252,36 @@ The side panel is built with Microsoft's compiler and links its C and C++ runtim
 ## Installer
 
 The Windows installer and the uninstaller are made with NSIS (Nullsoft Scriptable Install System), <https://nsis.sourceforge.io/>, and contain its installer program. NSIS is under the zlib/libpng licence. Its LZMA module, by Igor Pavlov, is under the Common Public License 1.0 with an exception that allows it in installers of any licence. The licence of NSIS: <https://nsis.sourceforge.io/License>
+
+## Packages for Linux and macOS
+
+The plugin and its side panel in the `.deb`, the `.tar.gz` and the `.pkg` use the libobs, the frontend API and the Qt 6 of the user's own OBS Studio, and the C and C++ libraries of the user's system. None of these is in the packages. Like the Windows DLL, they contain only the small inline functions and macros of the headers they are built with: libobs (GPL-2.0-or-later), Qt 6 (LGPL version 3 or GPL) and the C++ library (libstdc++ on Linux, with the GCC Runtime Library Exception; libc++ on macOS, Apache License 2.0 with LLVM Exceptions). The headers of libobs also bring in inline functions of SIMDe, <https://github.com/simd-everywhere/simde>, on processors without SSE2, such as Apple Silicon. SIMDe is under this licence:
+```
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use, copy,
+modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Copyright:
+   2017-2020 Evan Nemerson
+   2015-2017 John W. Ratcliff
+   2015      Brandon Rowlett
+   2015      Ken Fast
+   2017      Hasindu Gamaarachchi
+   2018      Jeff Daily
+```

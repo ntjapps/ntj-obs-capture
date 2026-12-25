@@ -6,7 +6,8 @@
 # <plugin>-<version>-SHA256SUMS.txt.
 #
 #   panel, windows, try-windows   the Windows installer and zip. A plugin with a side panel (src/dock/panel/build-panel.ps1) has
-#                                 the panel built with Microsoft's compiler first, and the built zip tried in the real OBS.
+#                                 the panel built with Microsoft's compiler first. The built zip is tried in the real OBS with
+#                                 src/dock/try/try-in-obs.ps1 or, for a plugin without a panel, packaging/windows/try-in-obs.ps1.
 #   linux                         the Linux tests; for a plugin with packaging/linux/package.sh also the .deb and .tar.gz, tried
 #                                 in the real OBS
 #   macos, try-macos              for a plugin with packaging/macos/build.sh: the .pkg, tried in the real OBS on Apple Silicon and
@@ -42,6 +43,7 @@ jobs:
       panel: ${{ steps.meta.outputs.panel }}
       linux: ${{ steps.meta.outputs.linux }}
       macos: ${{ steps.meta.outputs.macos }}
+      try_windows: ${{ steps.meta.outputs.try_windows }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,6 +79,10 @@ jobs:
           if [ -f packaging/linux/package.sh ]; then linux=true; fi
           macos=false
           if [ -f packaging/macos/build.sh ]; then macos=true; fi
+          try_windows=
+          for script in packaging/windows/try-in-obs.ps1 src/dock/try/try-in-obs.ps1; do
+            if [ -f "$script" ]; then try_windows=$script; fi # the one of the panel comes last and wins
+          done
           {
             echo "name=$name"
             echo "version=$version"
@@ -85,6 +91,7 @@ jobs:
             echo "panel=$panel"
             echo "linux=$linux"
             echo "macos=$macos"
+            echo "try_windows=$try_windows"
           } >> "$GITHUB_OUTPUT"
 
   panel:
@@ -302,7 +309,7 @@ jobs:
 
   try-windows:
     needs: [meta, collect]
-    if: ${{ !cancelled() && needs.meta.outputs.panel == 'true' && needs.collect.result == 'success' }}
+    if: ${{ !cancelled() && needs.meta.outputs.try_windows != '' && needs.collect.result == 'success' }}
     runs-on: windows-2022
     timeout-minutes: 25
     permissions:
@@ -319,9 +326,11 @@ jobs:
           name: ${{ needs.meta.outputs.artifact }}
           path: dist
 
-      - name: Try the side panel in the real OBS
+      - name: Try the zip in the real OBS
         shell: pwsh
-        run: ./src/dock/try/try-in-obs.ps1
+        env:
+          SCRIPT: ${{ needs.meta.outputs.try_windows }}
+        run: '& "./$env:SCRIPT"'
 
       - name: Upload the pictures and OBS's logs
         if: ${{ !cancelled() }}
