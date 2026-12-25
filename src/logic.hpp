@@ -2,10 +2,14 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include "dock/ntj_panel_api.h"
 
 namespace ntjc {
 
@@ -280,5 +284,45 @@ private:
 
 // One message for all the ticked sources that are not in this scene collection (one box, not one for each).
 std::string missing_message(const std::vector<std::string> &names);
+
+// What the side panel needs to know of one file.
+struct PanelItem {
+	std::string name, reason, encoder, silent_since; // encoder: only while it records
+	std::string codec; // of that encoder, as OBS names it; only while it records
+	ItemState state = ItemState::Waiting;
+	bool silent = false, losing = false, ever_lost = false, cannot_convert = false;
+	double percent = 0;                      // of the pictures of the file that were lost
+	uint64_t lost = 0, slots = 0, bytes = 0; // pictures lost and due, size of the file
+};
+// What the side panel needs to know of the recorder. No folder and no path.
+struct PanelFacts {
+	bool active = false;    // files are recorded and not being stopped
+	bool preparing = false; // ... and their folder is not made yet
+	bool stuck = false;     // a file is not finished although its time is over: the disk does not answer
+	int finishing = 0;      // stopped recordings whose files are not closed yet
+	uint64_t session = 0;   // tells one recording from the next
+	double seconds = 0;     // since that recording began
+	int64_t free_bytes = -1; // on the disk of the files; -1: not looked yet
+	bool save_failed = false; // the settings cannot be written
+	std::string note;         // what the recording has to say about itself (a missing source, another codec)
+	std::string message;      // why the last recording ended early, or did not start
+	std::vector<PanelItem> items; // of the recording that runs, else of the one whose files are being finished
+};
+
+// How long the free disk space lasts, from the growth of the files over the last 10 to 60 seconds. One call for each
+// look at the files.
+class DiskTime {
+public:
+	// Seconds until only kDiskReserve is free, where the plugin ends the recording; -1 while it cannot be told.
+	double update(uint64_t session, double seconds, uint64_t bytes, int64_t free_bytes);
+
+private:
+	std::deque<std::pair<double, uint64_t>> samples_; // seconds since the start, bytes of all files
+	uint64_t session_ = 0;
+};
+constexpr double kDiskWarnSeconds = 30 * 60, kDiskBadSeconds = 10 * 60;
+
+// What the side panel shows.
+ntj_panel_state panel_state(const PanelFacts &facts, DiskTime &disk);
 
 } // namespace ntjc

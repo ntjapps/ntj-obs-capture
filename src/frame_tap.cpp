@@ -63,12 +63,10 @@ extern "C" void os_set_thread_name(const char *name);
 
 #include "logic.hpp"
 #include "pacing.hpp"
+#include "platform/threads.hpp"
 #include "scale_kernels.hpp"
 #include "scale_packed.hpp"
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 #ifdef NTJ_TAP_CPU_TIMING // the tests: processor time of the calling thread, free of waiting and preemption
 #include <time.h>
@@ -282,21 +280,19 @@ video_colorspace detect_colorspace(video_format format, bool full_range, uint8_t
 // The worker takes mx_, which OBS's video thread takes too, so it must never run at a low priority while
 // it can hold that lock (a thread that is waiting does not lend its priority to the holder). The priority
 // is therefore lowered only around the copy and the scaling, where no lock of ours is held. On Windows
-// that is reversible. On Linux a thread cannot raise its priority again without privileges, and the
+// and macOS that is reversible. On Linux a thread cannot raise its priority again without privileges, and the
 // scheduler gives a nice 0 thread its share anyway, so nothing is lowered there.
 class LowPriority {
 public:
 	LowPriority()
 	{
-#ifdef _WIN32
-		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#endif
+		if (ntj::platform::kPriorityComesBack)
+			ntj::platform::set_this_thread_low(true);
 	}
 	~LowPriority()
 	{
-#ifdef _WIN32
-		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
-#endif
+		if (ntj::platform::kPriorityComesBack)
+			ntj::platform::set_this_thread_low(false);
 	}
 };
 

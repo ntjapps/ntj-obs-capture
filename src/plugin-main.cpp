@@ -1,5 +1,6 @@
 #include <obs-module.h>
 
+#include "dock/dock_host.hpp"
 #include "doctor/doctor.hpp"
 #include "doctor_section.hpp"
 #include "frame_tap.hpp"
@@ -21,6 +22,37 @@ MODULE_EXPORT const char *obs_module_description(void)
 	return "Records chosen sources and scenes to files of their own, at very low cost.";
 }
 
+// The side panel calls what the settings window calls. No exception may reach it: it is built by another compiler.
+static int32_t panel_read(void *, ntj_panel_state *out)
+{
+	try {
+		return ntjc::settings::panel_read(*out) ? 1 : 0;
+	} catch (...) {
+		return 0;
+	}
+}
+
+static void panel_call(void (*what)())
+{
+	try {
+		what();
+	} catch (...) {
+		blog(LOG_WARNING, "[ntj-obs-capture] a button of the side panel failed");
+	}
+}
+
+static void add_panel()
+{
+	ntj::dock::Spec panel;
+	panel.id = "ntj-obs-capture-panel"; // OBS stores the place of the dock under it: never change it
+	panel.title = "NTJ ISO recorder";
+	panel.read = panel_read;
+	panel.start = [](void *) { panel_call(ntjc::settings::start_by_hand); };
+	panel.stop = [](void *) { panel_call(ntjc::settings::stop_by_hand); };
+	panel.open_settings = [](void *) { panel_call(ntjc::settings::open_window); };
+	ntj::dock::add(panel);
+}
+
 bool obs_module_load(void)
 {
 	ntjc::switchlog_obs::init(); // remembers OBS's user interface thread
@@ -39,6 +71,7 @@ bool obs_module_load(void)
 
 MODULE_EXPORT void obs_module_post_load(void)
 {
+	add_panel(); // here OBS can still give the dock the place that it had
 	ntj::doctor::post_load();
 }
 

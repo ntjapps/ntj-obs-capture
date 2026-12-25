@@ -70,6 +70,9 @@ void get_obs_outputs(bool &streaming, bool &recording);
 std::string status();
 // The facts behind it. Cheap; takes only the session's locks.
 Health health();
+// For the side panel: the same facts without the folder, without joining a thread and without waiting for a lock. False
+// when another thread has one just now.
+bool panel_facts(PanelFacts &facts);
 // The last message of a session that ended by itself (full disk, stream first), "" if none.
 std::string last_message();
 void set_message(const std::string &text);

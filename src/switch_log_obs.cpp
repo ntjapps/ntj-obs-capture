@@ -304,7 +304,7 @@ struct Walk {
 
 	static void child_cb(obs_source_t *, obs_source_t *child, void *p)
 	{
-		// Only a public source can be ticked; the private child of a wrapper (NTJ MCam Phone) is the wrapper's own business.
+		// Only a public source can be ticked; the private child of a wrapper (Bildfunk Phone) is the wrapper's own business.
 		if (child && !obs_obj_is_private(child))
 			((Walk *)p)->visit(child, true);
 	}

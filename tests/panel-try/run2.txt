@@ -1,0 +1,34 @@
+# Second start, light theme, with one colour source that is ticked (profile/ and config/). profile/basic.ini gives OBS a small
+# picture: without it OBS takes the size of the screen, which a machine without a graphics card cannot always draw in time.
+wait 1000
+place
+expect badge Not recording
+grab restored
+click start
+wait 16000
+expect badge RECORDING
+expect summary 1 of 1 files
+expect rows Panel colour
+expect rows Recording
+# the codec of the file, from the encoder that OBS runs (without a graphics card always x264)
+expect row-codec H.264
+expect note Disk time left:
+# neither the recording folder nor another path
+no-text runneradmin
+no-text Videos
+no-text :/
+grab recording
+# one press stops nothing
+click stop
+wait 300
+expect-button stop Press again to stop
+expect badge RECORDING
+grab press-again
+wait 600
+click stop
+wait 8000
+expect badge Not recording
+expect-button stop Stop
+no-text H.264
+grab stopped
+close

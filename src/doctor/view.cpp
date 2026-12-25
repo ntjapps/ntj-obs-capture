@@ -244,6 +244,15 @@ Tone tone_of(Level l)
 	return l == Level::Warning ? Tone::Warning : Tone::Normal;
 }
 
+// The program of the system in which people look at the processor use.
+#ifdef _WIN32
+constexpr const char *kProcessorWindow = "Task Manager";
+#elif defined(__APPLE__)
+constexpr const char *kProcessorWindow = "Activity Monitor";
+#else
+constexpr const char *kProcessorWindow = "the system monitor";
+#endif
+
 Block total_block(const Model &m, const std::vector<PluginImpact> &impacts, const Judgement &j)
 {
 	Block b;
@@ -257,7 +266,7 @@ Block total_block(const Model &m, const std::vector<PluginImpact> &impacts, cons
 			// The reading counts each thread as a whole core, so it is lower than what the processor really does.
 			std::string now = fmt_number(j.now_percent, 0) + "% of what this processor can do now";
 			if (std::fabs(j.now_percent - m.pc.cpu_use_percent) >= 1.0)
-				now += ", which Task Manager shows as " + fmt_number(m.pc.cpu_use_percent, 0) + "%";
+				now += std::string(", which ") + kProcessorWindow + " shows as " + fmt_number(m.pc.cpu_use_percent, 0) + "%";
 			if (planned >= 0.5)
 				line += " (" + now + ", plus " + fmt_number(planned, 0) + "% that is not running yet)";
 			else if (std::fabs(j.now_percent - m.pc.cpu_use_percent) >= 1.0)

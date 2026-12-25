@@ -12,6 +12,7 @@
 #include <util/config-file.h>
 #include <util/platform.h>
 
+#include "dock/dock_host.hpp"
 #include "logic.hpp"
 #include "safe_file.hpp"
 #include "session.hpp"
@@ -53,6 +54,7 @@ bool g_want = false;
 // starts again when the new collection is there, whichever way it was started.
 bool g_resume = false;
 std::set<std::string> g_told_missing; // a box for a missing source only once
+DiskTime g_disk_time;                 // the side panel's estimate; OBS's window thread only
 
 std::string current_collection()
 {
@@ -332,12 +334,10 @@ void do_start(bool by_hand, bool restart = false)
 
 void toggle()
 {
-	if (session::active()) {
-		g_want = false;
-		session::stop();
-	} else {
+	if (session::active())
+		stop_by_hand();
+	else
 		do_start(true);
-	}
 }
 
 
@@ -373,15 +373,13 @@ void refresh_status(obs_properties_t *props, void *data)
 
 bool on_start(obs_properties_t *props, obs_property_t *, void *data)
 {
-	if (!session::active())
-		do_start(true);
+	start_by_hand();
 	refresh_status(props, data);
 	return true;
 }
 bool on_stop(obs_properties_t *props, obs_property_t *, void *data)
 {
-	g_want = false;
-	session::stop();
+	stop_by_hand();
 	refresh_status(props, data);
 	return true;
 }
@@ -536,7 +534,10 @@ void on_event(enum obs_frontend_event event, void *)
 {
 	if (event == OBS_FRONTEND_EVENT_TBAR_VALUE_CHANGED)
 		return; // many a second while the bar moves; nothing here uses it
-	// The switching log first: a scene collection change, a profile change and OBS closing must end its listening before
+	// First of all: the stop below can take seconds, and the side panel reads and calls nothing any more.
+	if (event == OBS_FRONTEND_EVENT_EXIT)
+		ntj::dock::remove();
+	// The switching log next: a scene collection change, a profile change and OBS closing must end its listening before
 	// OBS frees its sources, and before the files are ended below.
 	switchlog_obs::on_frontend_event((int)event);
 	std::string with = start_with();
@@ -624,8 +625,7 @@ void on_event(enum obs_frontend_event event, void *)
 
 void menu_settings(void *)
 {
-	if (g_source)
-		obs_frontend_open_source_properties(g_source);
+	open_window();
 }
 
 void menu_toggle(void *)
@@ -671,6 +671,35 @@ void register_source()
 	info.get_properties = source_properties;
 	info.update = source_update;
 	obs_register_source(&info);
+}
+
+void start_by_hand()
+{
+	if (!session::active())
+		do_start(true);
+}
+
+void stop_by_hand()
+{
+	g_want = false;
+	session::stop();
+}
+
+void open_window()
+{
+	if (g_source)
+		obs_frontend_open_source_properties(g_source);
+}
+
+bool panel_read(ntj_panel_state &out)
+{
+	PanelFacts facts;
+	if (!session::panel_facts(facts))
+		return false;
+	const Store *s = store_of(g_source);
+	facts.save_failed = s && s->save_failed;
+	out = panel_state(facts, g_disk_time);
+	return true;
 }
 
 Config current_config()

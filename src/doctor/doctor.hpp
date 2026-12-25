@@ -17,7 +17,7 @@
 namespace ntj::doctor {
 
 // The version of this module's code. The plugin whose copy has the highest number owns the menu entry.
-constexpr int kVersion = 2;
+constexpr int kVersion = 4;
 
 struct Provider {
 	std::string plugin; // "mcam", "vertical" or "capture"
