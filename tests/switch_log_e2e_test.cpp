@@ -694,6 +694,11 @@ void test_main_scenario()
 	use_transition(r.cut);
 	r.program = r.src(0);
 	obs_transition_set(r.cut, r.program);
+	// Every camera is on the program before the files start, so that its delay there is known on both sides of that moment.
+	for (int id : {1, 2, 0}) {
+		go_to(r.src(id), r.cut, 0);
+		settle(1500);
+	}
 	configure(three(), true);
 	CHECK(start_recording(3));
 	settle(1500);
@@ -888,29 +893,34 @@ void test_main_scenario()
 		std::sort(log0.begin(), log0.end());
 		// how late OBS shows a camera picture in the program (its asynchronous source holds pictures back): the time of the
 		// program picture against the time the camera sent the picture that it shows
-		std::vector<double> lag, cam_lag[3]; // of each camera in the order of time
+		std::vector<double> lag;
+		std::vector<std::pair<double, double>> cam_lag[3]; // of each camera in the order of time: OBS's clock, and how late
 		{
 			std::lock_guard<std::mutex> lk(g_prog_mx);
 			for (auto &pp : g_prog)
 				if (pp.id >= 0 && pp.n < kSentMax && g_cam_sent[pp.id][pp.n] != 0 && pp.ts > g_cam_sent[pp.id][pp.n]) {
 					lag.push_back((double)(pp.ts - g_cam_sent[pp.id][pp.n]) / 1e6);
-					cam_lag[pp.id].push_back(lag.back());
+					cam_lag[pp.id].push_back({(double)pp.ts, lag.back()});
 				}
 		}
 		// The delay is not one number. It is another one for each camera (297 and 331 ms in one run), and OBS makes it a picture
-		// longer when pictures come late, mostly in the first moments. So a file is compared with the delay that its own camera had
-		// in its first second on the program, and not with the median of all cameras over the whole run.
-		double early_lo[3] = {}, early_hi[3] = {};
-		for (int id = 0; id < 3; id++) {
-			CHECK(cam_lag[id].size() >= 30);
-			if (cam_lag[id].empty())
-				continue;
-			const auto end = cam_lag[id].begin() + (std::ptrdiff_t)std::min<size_t>(30, cam_lag[id].size());
-			const auto mm = std::minmax_element(cam_lag[id].begin(), end);
-			early_lo[id] = *mm.first;
-			early_hi[id] = *mm.second;
-			std::printf("    camera %c: %.0f to %.0f ms after it was sent, in its first second on the program\n", 'A' + id, early_lo[id], early_hi[id]);
-		}
+		// longer when pictures come late, which can happen between the start of a file and the moment its camera is on the program
+		// next. So a file is compared with the delay that its own camera had in its last second on the program before the file
+		// started and in its first second after that, and not with the median of all cameras over the whole run.
+		auto around = [&](int id, double at, double &lo, double &hi) {
+			const auto &all = cam_lag[id];
+			const auto mid = std::partition_point(all.begin(), all.end(), [at](const auto &p) { return p.first < at; });
+			const auto before = mid - all.begin(), after = all.end() - mid;
+			CHECK(before >= 30 && after >= 30);
+			const auto from = mid - std::min<std::ptrdiff_t>(30, before), to = mid + std::min<std::ptrdiff_t>(30, after);
+			if (from == to)
+				return false;
+			const auto mm = std::minmax_element(from, to, [](const auto &a, const auto &b) { return a.second < b.second; });
+			lo = mm.first->second;
+			hi = mm.second->second;
+			std::printf("    camera %c: %.0f to %.0f ms after it was sent, on the program just before and after the start of its file\n", 'A' + id, lo, hi);
+			return true;
+		};
 		std::sort(lag.begin(), lag.end());
 		const double prog_lag = lag.empty() ? 0.0 : lag[lag.size() / 2];
 		std::printf("    OBS shows a camera picture in the program %.1f ms (%.1f pictures) after the camera sent it (median of %zu program pictures)\n", prog_lag,
@@ -936,7 +946,8 @@ void test_main_scenario()
 						    it->second[0].n, diff_ms * kFps / 1000.0);
 					// the file's time line is OBS's own: it has the same delay as the program, so a picture number of the log
 					// is the picture that was on the program at that time
-					CHECK(diff_ms > early_lo[id] - 50 && diff_ms < early_hi[id] + 50);
+					double lo = 0, hi = 0;
+					CHECK(around(id, logged, lo, hi) && diff_ms > lo - 50 && diff_ms < hi + 50);
 				}
 		}
 	}
