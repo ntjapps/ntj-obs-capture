@@ -94,7 +94,7 @@ Two test builds of the same version have the same file names. The check number t
 **Ubuntu**
 
 1. Close OBS.
-2. Open a terminal in the folder of the download and run `sudo apt install ./ntj-obs-capture-<version>-linux-x86_64.deb`.
+2. Open a terminal in the folder of the download and run `sudo apt install ./ntj-obs-capture-<version>-linux-x86_64.deb`. Over an earlier build, add `--reinstall` ([Update](#update)).
 3. Start OBS.
 
 Without `sudo`, for your user only: unpack the `.tar.gz` into OBS's own folder for plugins instead.
@@ -126,7 +126,7 @@ The Tools menu of OBS now has "NTJ Capture settings" and "NTJ Capture start / st
 
 ### Update
 
-Close OBS and install the newer file in the same way over the old one. With the `.tar.gz`, delete the old folder first. Your settings and recordings stay.
+Close OBS and install the newer file in the same way over the old one. On Ubuntu, use `sudo apt install --reinstall ./ntj-obs-capture-<version>-linux-x86_64.deb`: without `--reinstall`, apt can keep the old files without an error when both have the same version number, such as a test build and the release. With the `.tar.gz`, delete the old folder first. Your settings and recordings stay.
 
 ### Uninstall
 
@@ -297,7 +297,7 @@ All files of one recording are in a new folder inside OBS's recording folder. It
 - **Track 1** is OBS's main sound mix (OBS's track 1). It is the same in every file.
 - **Track 2** is the sound of the source itself. It is off at first: tick "own sound of ..." under the camera. Use it for cameras with a good microphone.
 - Track 2 has the filters of the source, but not its volume and not its sync offset. A source that is muted in OBS gives silence.
-- Scenes have no sound of their own, and "NTJ MCam Phone" sources have no "own sound" tick. A phone's sound is in track 1 when it is in OBS's mix.
+- Scenes have no sound of their own, and "Bildfunk Phone" sources have no "own sound" tick. A phone's sound is in track 1 when it is in OBS's mix.
 
 ### Line the files up in the editor
 
@@ -479,7 +479,7 @@ Each plugin works alone. Install only what you need.
 | [ntj-obs-vertical](https://github.com/ntjapps/ntj-obs-vertical) | A vertical picture from the program, streamed to YouTube, Instagram and others |
 | **ntj-obs-capture** (this one) | Records chosen cameras, sources and scenes, each to a file of its own (ISO recorder) |
 
-- **With ntj-obs-mcam, phones:** tick the "NTJ MCam Phone" source. Use **SRT or NDI** on phones that you record: their picture is taken from memory, the cheap way. A phone on **WebRTC** is a web page for OBS. OBS has to draw it for the file, which costs much more on a PC without a graphics card.
+- **With ntj-obs-mcam, phones:** tick the "Bildfunk Phone" source. (It was called "NTJ MCam Phone" before; a source that you made then keeps the name that you see in OBS.) Use **SRT or NDI** on phones that you record: their picture is taken from memory, the cheap way. A phone on **WebRTC** is a web page for OBS. OBS has to draw it for the file, which costs much more on a PC without a graphics card.
 - **Go live on the phone before you start the recording**, and do not change the protocol while files record. The plugin chooses the cheap or the expensive way for each source when the recording starts.
 - **With ntj-obs-mcam, NDI cameras:** tick the "NTJ Camera (NDI®)" source. Its own sound can go on track 2.
 - **With ntj-obs-vertical:** this plugin does not record the vertical picture that goes to YouTube or Instagram. The camera files are recorded as the cameras send them. "Start and stop with: OBS stream" follows OBS's own stream only. If you stream with ntj-obs-vertical alone, record in OBS too, or start the files by hand. The [protection of the stream](#how-the-stream-is-protected) works for the vertical stream too. Both plugins need the processor when they use x264, so test them together.
