@@ -228,6 +228,8 @@ def main():
             fail("run1: the new dock is not hidden and floating")
         if args.runs > 1:
             set_ini(args.config / "user.ini", "Appearance", "Theme", "com.obsproject.Yami.Light")
+            # OBS's own preview took 27 of the 33 ms for each picture on a virtual Mac without a graphics card
+            set_ini(args.config / "user.ini", "BasicWindow", "PreviewEnabled", "false")
             profiles = args.config / "basic" / "profiles"
             for folder in profiles.iterdir() if profiles.is_dir() else []:
                 if folder.is_dir() and (CASE / "profile").is_dir():
