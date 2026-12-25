@@ -24,7 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 CASE = ROOT / "tests" / "panel-try"
 TIME_LIMIT = 180
 SHOWN = ("OBS ", "OS Name", "OS Version", "Kernel Version", "Distribution", "Session Type", "CPU Name", "Rosetta", "Qt Version",
-         "OpenGL loaded", "Number of memory leaks")
+         "OpenGL loaded", "Number of memory leaks",
+         "obs_hotkey_thread(", "obs_graphics_thread(")  # how exact the timers were
 
 failed = []
 

@@ -29,6 +29,7 @@
 
 #include "frame_tap.hpp"
 #include "own_sound.hpp"
+#include "platform/activity.hpp"
 #include "platform/threads.hpp"
 #include "safe_file.hpp"
 #include "switch_log_obs.hpp"
@@ -1453,6 +1454,7 @@ public:
 		os_inhibit_t *inhibit = os_inhibit_sleep_create("NTJ Capture is recording");
 		if (inhibit)
 			os_inhibit_sleep_set_active(inhibit, true);
+		const ntj::platform::Activity exact_timers("NTJ Capture is recording");
 		auto next_second = t_begin + std::chrono::seconds(1);
 		auto next_disk = t_begin + std::chrono::seconds(5);
 		reset_guard_base();
