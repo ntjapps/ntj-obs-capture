@@ -57,22 +57,48 @@ def picture_of_the_screen(path):
         subprocess.run(["screencapture", "-x", str(path)], check=False, timeout=30)
 
 
+def start_obs(obs, sets, sink):
+    """macOS: through "open", as the Finder does. A program that a service starts directly gets the timers of a background
+    service, and then OBS loses pictures whatever the plugin does. "open" waits for the end of OBS."""
+    options = ["--multi", "--disable-updater", "--disable-missing-files-check"]
+    if sys.platform != "darwin":
+        return subprocess.Popen([str(obs)] + options, env=dict(os.environ, **sets), stdin=subprocess.DEVNULL, stdout=sink,
+                                stderr=subprocess.STDOUT)
+    command = ["/usr/bin/open", "-n", "-W", "--stdout", sink.name, "--stderr", sink.name]
+    for key, value in sets.items():
+        command += ["--env", "%s=%s" % (key, value)]
+    return subprocess.Popen(command + [str(obs.parents[2]), "--args"] + options)
+
+
+def signal_obs(process, obs, number):
+    if sys.platform != "darwin":
+        process.send_signal(number)
+        return
+    # only the OBS of this trial: by the path of its program
+    subprocess.run(["/usr/bin/pkill", "-%d" % number, "-f", "^" + re.escape(str(obs))], check=False)
+
+
+def crash_reports():
+    folder = Path.home() / "Library" / "Logs" / "DiagnosticReports"
+    return set(folder.glob("OBS*")) if sys.platform == "darwin" and folder.is_dir() else set()
+
+
 def run_obs(args, name, version, label, script):
     print("== " + label, flush=True)
     out = args.out / label
     out.mkdir(parents=True, exist_ok=True)
     logs = args.config / "logs"
     before = set(logs.glob("*.txt")) if logs.is_dir() else set()
-    env = dict(os.environ)
+    env = {}
+    reports = crash_reports()
     if script:
         env.update(NTJ_TRY_DOCK=name + "-panel", NTJ_TRY_SCRIPT=str(script), NTJ_TRY_OUT=str(out))
     with open(out / "stdout.txt", "wb") as sink:
-        obs = subprocess.Popen([str(args.obs), "--multi", "--disable-updater", "--disable-missing-files-check"], env=env,
-                               stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT)
+        obs = start_obs(args.obs, env, sink)
         if not script:
             time.sleep(20)
             if obs.poll() is None:
-                obs.send_signal(signal.SIGINT)
+                signal_obs(obs, args.obs, signal.SIGINT)
         try:
             code = obs.wait(TIME_LIMIT if script else 30)
         except subprocess.TimeoutExpired:
@@ -80,7 +106,7 @@ def run_obs(args, name, version, label, script):
             if script:
                 picture_of_the_screen(out / "screen-at-time-limit.png")
                 fail("%s: OBS did not end within %d seconds" % (label, TIME_LIMIT))
-            obs.kill()
+            signal_obs(obs, args.obs, signal.SIGKILL)
             obs.wait()
     if code and script:
         fail("%s: OBS ended with exit code %d" % (label, code))
@@ -110,6 +136,8 @@ def run_obs(args, name, version, label, script):
             fail(label + ": the log has no line for the panel")
     if "[%s] version %s loaded" % (name, version) not in log:
         fail("%s: the log does not say that %s %s was loaded" % (label, name, version))
+    if crash_reports() - reports: # "open" does not hand on the exit code of OBS
+        fail(label + ": macOS wrote a crash report for OBS")
     crashes = args.config / "crashes"
     if crashes.is_dir() and any(crashes.iterdir()):
         fail(label + ": OBS wrote a crash file")

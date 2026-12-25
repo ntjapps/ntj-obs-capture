@@ -133,11 +133,7 @@ if(NTJ_BUILD_PLUGIN)
   else()
     target_compile_options(ntj-obs-capture PRIVATE -fvisibility=hidden)
     if(APPLE)
-      enable_language(OBJCXX)
-      target_sources(ntj-obs-capture PRIVATE src/platform/activity_mac.mm)
-      set_source_files_properties(src/platform/activity_mac.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
-      # Foundation: activity_mac.mm; CoreFoundation: the message boxes
-      target_link_libraries(ntj-obs-capture PRIVATE "-framework Foundation" "-framework CoreFoundation")
+      target_link_libraries(ntj-obs-capture PRIVATE "-framework CoreFoundation") # the message boxes
     endif()
   endif()
 
