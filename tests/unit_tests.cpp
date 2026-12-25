@@ -1,5 +1,6 @@
 // Unit tests of everything that needs no libobs.
 #include <algorithm>
+#include <csignal>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <random>
 
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -1126,8 +1128,40 @@ static bool there(const std::string &path)
 	return ::lstat(path.c_str(), &st) == 0;
 }
 
-// Files on a full disk. /dev/full takes the open and refuses every write with "no space left", exactly like a full disk; a link
-// to it stands where the file is made. (headless_test does the same with a file system that is really full.)
+// A disk that is full as long as this lives. (headless_test does the same with a file system that is really full.)
+// Linux: /dev/full takes the open and refuses every write with "no space left"; a link to it stands where the file is made.
+// macOS has no such file: there a limit of 0 bytes for files refuses every write of this program, with "file too large".
+class FullDisk {
+public:
+	explicit FullDisk(const std::string &path)
+	{
+#ifdef __APPLE__
+		(void)path;
+		signal(SIGXFSZ, SIG_IGN); // the write returns an error and the program goes on
+		struct rlimit none;
+		CHECK(getrlimit(RLIMIT_FSIZE, &before_) == 0);
+		none = before_;
+		none.rlim_cur = 0;
+		CHECK(setrlimit(RLIMIT_FSIZE, &none) == 0);
+#else
+		CHECK(::symlink("/dev/full", path.c_str()) == 0);
+#endif
+	}
+	~FullDisk()
+	{
+#ifdef __APPLE__
+		CHECK(setrlimit(RLIMIT_FSIZE, &before_) == 0);
+#endif
+	}
+	FullDisk(const FullDisk &) = delete;
+	FullDisk &operator=(const FullDisk &) = delete;
+
+private:
+#ifdef __APPLE__
+	struct rlimit before_ = {};
+#endif
+};
+
 static void files_that_cannot_be_written()
 {
 	char tmpl[] = "/tmp/ntj-files-XXXXXX";
@@ -1144,7 +1178,7 @@ static void files_that_cannot_be_written()
 	CHECK_STR(content(bak), "one");
 	// two saves in a row on a full disk: the first must not make the good file the backup, the second must not lose the backup
 	for (int i = 0; i < 2; i++) {
-		CHECK(::symlink("/dev/full", tmp.c_str()) == 0);
+		FullDisk full(tmp);
 		CHECK(!replace_file(f, "three", true));
 		CHECK_STR(content(f), "two");
 		CHECK_STR(content(bak), "one");
@@ -1168,7 +1202,9 @@ static void files_that_cannot_be_written()
 
 	OutFile o;
 	CHECK(!o.is_open() && !o.write("x", 1) && o.close());
-	CHECK(o.open_over("/dev/full"));
+	const std::string last = dir + "/last.jsonl";
+	FullDisk full(last);
+	CHECK(o.open_over(last));
 	CHECK(!o.write("x", 1)); // the write itself tells it, not a flush later
 	CHECK(o.close() && !o.is_open());
 }
