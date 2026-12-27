@@ -329,7 +329,7 @@ The plugin records a multiview into **`Multiview.mp4`**: the preview, the progra
 
 | In the picture | Meaning |
 |---|---|
-| Red box | This scene is live. The box changes at the **start** of a transition, not at its end. |
+| Red box | This scene is live. The box changes at the **start** of a transition, not at its end. It stays right when Studio Mode puts a copy of the scene on air ("Duplicate Scene") and the scene gets another name meanwhile. |
 | Green box | This scene is selected, but not live yet. **Only in Studio Mode**; without it, nothing is only selected. |
 | Red box, scene also selected | Live wins: there is no green box then |
 | Grey box | Neither. A place without a scene is black. |
@@ -356,7 +356,7 @@ The scene names and the safe areas follow OBS's settings too ("Show scene names"
 - Size, frame rate, quality and encoder are those of [All settings](#all-settings), so 1280x720 at 30 by default. With 8 scenes, each small picture is then 320x180, with its box. "At most 1080p" makes them easier to see, and costs more.
 - It has OBS's main sound on track 1, and no track 2.
 - It is not in the switching log, because it is never live itself.
-- **It is the last of at most 8 files.** With 8 sources ticked it is not recorded, and the status says so: "8 sources are ticked, so the multiview is not recorded."
+- **It is the last of at most 8 files.** With 8 sources ticked it is not recorded. The status in the settings says so: "8 sources are ticked, so the multiview is not recorded." Nothing is wrong then, so the side panel gives no warning.
 
 ### What it changes in OBS
 
@@ -550,7 +550,7 @@ Each plugin works alone. Install only what you need.
 - **Go live on the phone before you start the recording**, and do not change the protocol while files record. The plugin chooses the cheap or the expensive way for each source when the recording starts.
 - **With ntj-obs-mcam, NDI cameras:** tick the "NTJ Camera (NDI®)" source. Its own sound can go on track 2.
 - **With ntj-obs-vertical:** this plugin does not record the vertical picture that goes to YouTube or Instagram. The camera files are recorded as the cameras send them. "Start and stop with: OBS stream" follows OBS's own stream only. If you stream with ntj-obs-vertical alone, record in OBS too, or start the files by hand. The [protection of the stream](#how-the-stream-is-protected) works for the vertical stream too. Both plugins need the processor when they use x264, so test them together.
-- **All together** the load adds up: every camera is decoded, the stream and the vertical picture are encoded, and every recorded camera is encoded again. If the PC gets too slow, record fewer cameras first.
+- **All together** the load adds up: every camera is decoded, the stream and the vertical picture are encoded, and every recorded camera is encoded again. If the PC gets too slow, untick the multiview first, then record fewer cameras.
 
 NDI® is a registered trademark of Vizrt NDI AB, <https://ndi.video/>.
 
@@ -572,7 +572,8 @@ For this plugin it shows:
 - the camera files and the files of scenes and drawn sources, with their share of the processor,
 - the extra drawing that scenes and drawn sources need. The multiview counts there as **one** drawn picture, so with many scenes in it the real cost is higher,
 - the disk use per hour and how long the free space lasts (measured after 10 seconds of recording, a rough estimate before that),
-- a warning when pictures are lost,
+- a warning when pictures are lost, with what to untick (the multiview first),
+- "Only the multiview would be recorded.", when no source is ticked here but the multiview is on,
 - a note when a ticked source is missing, or when a source sends no picture yet (it then assumes 1920x1080),
 - a note with the plugin's own figure for x264: about 0.3 of a core for each 720p file at 30. **Read this note.** Until you press "Measure this PC", the doctor's own rough estimate for x264 is only about 40 percent of what this plugin measured on the small test PC, so its own count can look fine where 8 cameras are too many. The note becomes a warning when the files need more than 60 percent of what this PC can give.
 
@@ -652,7 +653,7 @@ Camera left: recording, 96.2 MB [obs_x264] - PICTURES ARE LOST (12% so far): the
 
 About 10 seconds after it is good again, the line changes to "pictures were lost earlier (12% in all)". There is also one message for the whole recording. At the end the status lists every file that got the warning or lost 1 percent or more. **The plugin does not end files for this.** The missing pictures cannot be brought back.
 
-What to do: stop, record fewer cameras, start again. Or close other programs. After a recording, OBS's log has a line for every file, for example `'Camera left': pictures lost: 0 of 5400`. If a file jerks and the count is 0, look at the camera or its connection.
+What to do: stop, untick "Record the multiview" first and then some cameras, start again. Or close other programs. After a recording, OBS's log has a line for every file, for example `'Camera left': pictures lost: 0 of 5400`. If a file jerks and the count is 0, look at the camera or its connection.
 
 If the status says "**OBS cannot convert the pictures of this camera**" instead, the PC is not too slow: OBS has no conversion for what this camera sends, and its file repeats an old picture. Choose another video format (for example NV12 or YUY2) or another size in the properties of the camera. The count has it as lost too.
 
@@ -662,7 +663,7 @@ In the tests this count was compared with the pictures in the finished files. It
 
 First read the status: Tools, "NTJ Capture settings", "Refresh this text". For more, open OBS's log: Help, Log Files. The lines of this plugin start with `[ntj-obs-capture]`, those of the doctor with `[ntj-doctor]`.
 
-**How messages reach you.** On Windows the taskbar button of OBS flashes and a box with the title "NTJ Capture" opens. macOS shows only the box, and Linux neither (look at the side panel or the log there). A message that says that **no camera file is written** opens at once, also while you stream. What is lost **later** (a file that ended, lost pictures, a full disk, a quiet camera) waits until the stream has ended, because a box over a live program can take the keyboard. Until then only the taskbar button flashes, and the text is in the status and in the log. If you close OBS first, the message is shown at the next start of OBS, under the line "OBS was closed before these messages could be shown:". A stream of ntj-obs-vertical holds these messages back too. The box opens a few seconds after the last stream has ended.
+**How messages reach you.** On Windows the taskbar button of OBS flashes and a box with the title "NTJ Capture" opens. macOS shows only the box, and Linux neither (look at the side panel or the log there). A message that says that **no camera file is written** opens at once, also while you stream. It also opens when only the multiview is on and its recording cannot start. What is lost **later** (a file that ended, lost pictures, a full disk, a quiet camera) waits until the stream has ended, because a box over a live program can take the keyboard. Until then only the taskbar button flashes, and the text is in the status and in the log. If you close OBS first, the message is shown at the next start of OBS, under the line "OBS was closed before these messages could be shown:". A stream of ntj-obs-vertical holds these messages back too. The box opens a few seconds after the last stream has ended.
 
 ### Nothing is recorded
 
@@ -671,8 +672,9 @@ First read the status: Tools, "NTJ Capture settings", "Refresh this text". For m
 | "Not recording." while OBS only streams | Set "Start and stop with" to "OBS stream", or press "Start now". |
 | "No source or scene is ticked in the NTJ Capture settings." | Nothing is ticked, and the multiview is unticked too. Tick at least one camera and close the window with OK. When OBS starts the files and nothing was ever ticked, this is only in the status and the log, with no box. |
 | "Nothing is ticked for this scene collection: ... belong to another scene collection ..." | Nothing at all is recorded (the multiview is unticked too). Tick the cameras here again. OBS gives every source a new number when a collection is copied. |
-| "Only the multiview is recorded: the sources ticked in the NTJ Capture settings belong to another scene collection ..." | **The cameras are not recorded.** Tick them here again, then "Stop now" and "Start now". The message comes once for each scene collection until OBS is closed. |
-| "None of the ticked sources is in this scene collection." | Untick the old ones, tick the ones you want. |
+| "Only the multiview is recorded: the sources ticked in the NTJ Capture settings belong to another scene collection ..." | **The cameras are not recorded.** Tick them here again, then "Stop now" and "Start now". The status and the side panel say it at each start. The box comes once for each scene collection until OBS is closed, and again each time a recording goes on after a change of the scene collection. |
+| "The camera files could not go on in the new scene collection. Only the multiview is recorded: ..." | You changed the scene collection while recording, and none of the ticked sources is in the new one. Tick the cameras here, then "Stop now" and "Start now". |
+| "None of the ticked sources is in this scene collection." | Nothing at all is recorded (the multiview is unticked too). Untick the old ones, tick the ones you want. |
 | "OBS has no recording folder. Set one in Settings, Output." | Do what it says. |
 | "Cannot create the folder ..." or "Cannot write in the folder ..." | The disk is missing or protected. Choose another recording folder in OBS. |
 | "Less than 2 GB of disk space is left (...). Nothing was started." | Make room or choose another disk. |
@@ -688,8 +690,8 @@ First read the status: Tools, "NTJ Capture settings", "Refresh this text". For m
 |---|---|
 | "'...' is ticked in the NTJ Capture settings but not in this scene collection any more. It is not recorded. ..." | Untick it, or tick the new source. The status says "Not found in this scene collection: ...". |
 | "More than 8 items ticked; the rest is not recorded." | Untick some. |
-| "8 sources are ticked, so the multiview is not recorded." | Untick one source if you want the multiview. |
-| "The multiview cannot be drawn and is not recorded." | Close OBS and start it again. The other files are not affected. |
+| "8 sources are ticked, so the multiview is not recorded." | Only information, in the status and the log. Untick one source if you want the multiview. |
+| "The multiview cannot be drawn and is not recorded." | Close OBS and start it again. The other files are not affected. If nothing else is ticked, nothing is recorded. |
 | "waiting for a picture" or "waiting for a picture size" | The camera sends nothing yet. Its file starts with the first picture. |
 | "'...' has sent no picture for 10 seconds. Its file starts when the first one arrives." | Check the camera, its cable, or whether the phone is live. |
 | "NO PICTURE from the camera since 10:12:05" or "'...' sends no picture since ..." | The camera went quiet for more than 5 seconds. The file goes on with the last picture. When the camera is back, the picture returns by itself. |
@@ -1022,7 +1024,7 @@ The machines of GitHub have no graphics card and no camera. "OBS starts" means: 
 | Ubuntu 26.04 | Unit tests and all tests in a real libobs 32.1. OBS 33.0.3 (`.deb` of the OBS project) and OBS 32.1.0 (Ubuntu) start, each with the `.deb` and with the `.tar.gz`. | A desktop with Wayland or a graphics card, other distributions, other versions of Ubuntu, Flatpak |
 | macOS | OBS 33.0.3 starts on macOS 15 on Apple Silicon and on Intel, with the `.pkg` installed for the user. The unit tests and the tests of the panel, on both kinds of processor (Intel also through Rosetta). On both it records a plain colour picture, with OBS's own preview switched off (see below). | A Mac with a screen and a user: the steps in System Settings, macOS 13, 14 and 26, a long session, Apple's video encoder (not used) |
 
-**About the Mac with an Intel processor:** it is a virtual machine without a graphics card, and it is too slow for a clean recording. It is late with 15 to 27% of OBS's pictures while the plugin does nothing, and stands still for up to a second now and then. With OBS's own preview on (about 27 of the 33 ms that OBS has for a picture) and one file recorded (about 11 ms more, nearly all of it drawing; x264 took less than 1 ms), the file lost 170 of 713 pictures, and the panel said so. So this test records with the preview off (in OBS: right click on the preview, "Enable Preview"); it still lost 76 of 720. The machine with Apple Silicon lost 6 of 730. The files of scenes and drawn sources need drawing time, so a Mac or PC without a working graphics card has little room for them. How a real Mac does was not measured.
+**About the Mac with an Intel processor:** it is a virtual machine without a graphics card, and it is too slow for a clean recording. It is late with 15 to 27% of OBS's pictures while the plugin does nothing, and stands still for up to a second now and then. With OBS's own preview on (about 27 of the 33 ms that OBS has for a picture) and one file recorded (about 11 ms more, nearly all of it drawing; x264 took less than 1 ms), the file lost 170 of 713 pictures, and the panel said so. So this test records with the preview off (in OBS: right click on the preview, "Enable Preview"); it still lost 76 of 720. The machine with Apple Silicon lost 6 of 730. These figures are from before the multiview: the test now records it as a second file, which needs more drawing. The files of scenes and drawn sources need drawing time, so a Mac or PC without a working graphics card has little room for them. How a real Mac does was not measured.
 
 And by part:
 
@@ -1035,14 +1037,14 @@ And by part:
 | Cameras | Test cameras made by the test: many formats, sizes, rates and delays, 8 at once | Real cameras, the phone source of ntj-obs-mcam |
 | Disk | A folder that cannot be written, files that never finish (a stand-in for the output); on Linux the settings and the switching table on a small file system that is full | Camera files on a disk that is really full, a disk that hangs, a full disk on Windows, eight items on a slow disk |
 | Length | Short recordings | Hours |
-| Multiview | Linux, real libobs with software OpenGL and a stand-in for OBS's window: scenes with one drawing in each, and one test camera beside it | A graphics card, Windows, macOS, a real camera, scenes with web pages, hours |
+| Multiview | Linux, real libobs with software OpenGL and a stand-in for OBS's window (`headless_test --multiview`, all 39 checks passed): 4 scenes with one drawing in each, and one test camera beside it. The trial in the real OBS now expects it as a second file in the side panel; no result of that is noted here yet. | A graphics card, Windows, macOS, a real camera, scenes with web pages, hours. No test looks at the names and the safe areas in the picture, at the other layouts in a recorded file, or at the half rate of the multiview when the stream lags. |
 | Switching log | Linux, real libobs, test cameras | OBS on Windows, a real camera, hours |
 | NTJ Doctor section | Unit tests, and in a real libobs | The window in OBS on Windows |
 
 In more detail, what `./build.sh linux` checks:
 
 - **The side panel:** its own tests without a screen; what it is told for each state of the recorder (also the disk time, the format of each file and that no folder is in it), in unit tests; and in a real libobs with a stand-in for the panel: that reading never waits for a lock, Start, Stop and Settings, a panel that does not fit, a dock name that is taken, and that the panel goes before the files are finished when OBS closes.
-- **Unit tests (without OBS):** the doctor's section (workloads, settings, measured and estimated disk, lost pictures, 8 items, nothing ticked, a round trip through the doctor's strict reader), the lost-pictures watch and its meter, which message waits while OBS streams, the H.265 chain, the guard (its allowance for a PC that lagged before, half rate, ending only with a stream, giving up, the streams of other plugins), the message queue, the message for missing sources, file names (forbidden characters, reserved names, length, equal names), sizes and rates, the encoder order with a stand-in list (the three encoders that crash OBS with pictures from memory are never offered), the disk rule, the status texts, the SSSE3 routines against plain C, the time line of the own sound, and small files on a full disk (two saves in a row change neither the file nor its `.bak`).
+- **Unit tests (without OBS):** the doctor's section (workloads, settings, measured and estimated disk, lost pictures, 8 items, nothing ticked, only the multiview, which to untick first, a round trip through the doctor's strict reader), the lost-pictures watch and its meter, which message waits while OBS streams, the H.265 chain, the guard (its allowance for a PC that lagged before, half rate, ending only with a stream, giving up, the streams of other plugins), the message queue, the message for missing sources, file names (forbidden characters, reserved names, length, equal names), sizes and rates, the encoder order with a stand-in list (the three encoders that crash OBS with pictures from memory are never offered), the disk rule, the status texts, the SSSE3 routines against plain C, the time line of the own sound, and small files on a full disk (two saves in a row change neither the file nor its `.bak`).
 - **The direct path (`tests/tap_test.cpp`):** timing, rates, formats (also 4:2:2, YUY2, YVYU, UYVY and BGRA) and which way each takes, the 3:2 reduction, the conversion at the same size, upright and square cameras, sizes that do not come out even (1366x768, 2340x1080: no black line at an edge), a camera that is turned or changes its size, format or range while recorded, a deleted source, 8 cameras at once. Its pacing, also with a delay that rises for good, and a 60 fps camera at half rate.
 - **The real plugin in a real libobs** (software OpenGL, a stand-in for OBS's window), with the files checked by ffprobe and ffmpeg:
   - a camera, a drawn source with sound and a scene at once: size, rate, frame counter, colours, overlay, the tone in track 2; the default settings (a 1080p60 camera gives 1280x720 at 30, 640x360 stays); "size of the source"
@@ -1061,7 +1063,8 @@ In more detail, what `./build.sh linux` checks:
   - a camera whose pictures OBS cannot convert (a stand-in lets OBS's scaler fail)
   - the process killed in the middle: the files open, as soon as OBS has written their first piece (64 KB, see [Known limits](#known-limits))
   - nothing exists before the start and after the stop, and the stop returns at once
-- **The multiview:** in unit tests, that each layout has at least 8 places and that no picture is stretched or covers another. In a real libobs, from the colours in the recorded file: it is recorded with the default settings, red around the live scene, green around the selected one in Studio Mode, red at the start of a fade, preview and program, a scene that is deleted while it records. Also that scenes are held as visible and never as active, that all are let go of after the stop and when the scene collection changes, that no file is made when it is unticked, and that it gives way to 8 cameras.
+- **The multiview:** in unit tests, that each layout has at least 8 places and that no picture is stretched or covers another. In a real libobs, from the colours in the recorded file: it is recorded with the default settings, red around the live scene, green around the selected one in Studio Mode, red during a fade before OBS reports the new scene, preview and program, a scene that is deleted while it records, and red around a scene that gets another name while its copy is on air. Also that scenes are held as visible and never as active, that all are let go of after the stop and when the scene collection changes, that no file is made when it is unticked, and that it gives way to 8 cameras and the status says so. With ticks of another scene collection, the status says at each start that only the multiview is recorded, and the box comes at the first start only.
+- **Not in `build.sh`: the trial in the real OBS** (`tests/panel-try/`, run by the release workflow). The first start of OBS only looks at the panel and the settings window and records nothing. The second start records two files, a colour source and the multiview, and checks the panel.
 - **The switching log:** the table and the files, what listens to OBS in a real libobs, and the whole plugin: cuts, a fade, a camera shown for a quarter of a second, Studio Mode with a choice that goes live and one that is dropped, the setting off, a folder that cannot be written, a process that is killed. The picture numbers were compared with OBS's program picture: 0 to 2 pictures late, never early (3 once, on a PC that was overloaded on purpose). Not part of `build.sh`: `tests/run_tests.sh` runs the tests of the table also with the address, undefined-behaviour and thread checkers, and `tests/crosscheck.sh` compares the tables of the plugin and of `tools/switch_labels.py`.
 
 ## Licence

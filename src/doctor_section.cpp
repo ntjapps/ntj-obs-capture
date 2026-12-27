@@ -286,7 +286,7 @@ Section build_doctor_section(const DoctorInput &in)
 		}
 		t += ". The live stream needs the same processor and goes first, so test with the stream running before the event.";
 		if (too_much)
-			t += " That is too much for this PC: record fewer cameras, or use a hardware encoder.";
+			t += std::string(" That is too much for this PC: in the NTJ Capture settings, ") + what_to_untick(multiview, ticked > 0) + ", or use a hardware encoder.";
 		s.notes.push_back({too_much ? Level::Warning : Level::Advice, t});
 	}
 	if (!files.empty() && !measured)

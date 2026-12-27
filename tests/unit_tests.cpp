@@ -1491,6 +1491,14 @@ static void doctor_section()
 			warned = warned || (n.level == Level::Warning && n.text.find("8 files are encoded by the processor (x264): about 2.6 of a core") == 0 &&
 					    n.text.find("too much for this PC") != std::string::npos);
 		CHECK(warned);
+		in.files.resize(7); // the multiview is what to leave out first
+		in.files.push_back(cam("Multiview", 1920, 1080));
+		in.files.back().canvas = in.files.back().multiview = true;
+		s = build_doctor_section(in);
+		warned = false;
+		for (const Note &n : s.notes)
+			warned = warned || (n.level == Level::Warning && n.text.find("too much for this PC: in the NTJ Capture settings, untick 'Record the multiview' first") != std::string::npos);
+		CHECK(warned);
 		in.files.resize(2); // two cameras are only an advice
 		s = build_doctor_section(in);
 		bool advice = false;

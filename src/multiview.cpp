@@ -284,6 +284,12 @@ void mv_destroy(void *data)
 uint32_t mv_w(void *data) { return (*(StatePtr *)data)->w; }
 uint32_t mv_h(void *data) { return (*(StatePtr *)data)->h; }
 
+// A weak reference keeps the address of a source that is gone, and a new source can get the same one.
+bool is_same(obs_weak_source_t *weak, obs_source_t *src)
+{
+	return weak && !obs_weak_source_expired(weak) && obs_weak_source_references_source(weak, src);
+}
+
 // The scene in the multiview that `on_air` is, or that it is a copy of; null when that scene is not shown. Under s.mx.
 const obs_source_t *shown_scene(State &s, obs_source_t *on_air)
 {
@@ -293,9 +299,9 @@ const obs_source_t *shown_scene(State &s, obs_source_t *on_air)
 			return on_air;
 	// A copy has the name that the scene had when it was made. The scene can get another name while its copy is on air, and
 	// another scene the old one, so the name is asked only once.
-	if (s.copy && obs_weak_source_references_source(s.copy, on_air)) {
+	if (is_same(s.copy, on_air)) {
 		for (const Shown &sh : scenes)
-			if (obs_weak_source_references_source(s.original, sh.scene->src))
+			if (is_same(s.original, sh.scene->src))
 				return sh.scene->src;
 		return nullptr;
 	}
