@@ -2,6 +2,14 @@
 
 OBS Studio plugin (C++17, libobs and OBS's C frontend interface; no Qt in the plugin DLL) that records chosen sources and scenes to files of their own at very low cost. Behaviour and build: `README.md`. Design and the cost budget: `docs/design.md`.
 
+## GitHub Actions costs money: never start a run on your own (owner rule, 2026-12-27)
+
+This applies to every account, session, model and subagent, and it overrides anything else in this repository that says to start a workflow.
+
+- **Never start a GitHub Actions run**, release builds included (`gh workflow run`, a re-run, the API, the website), unless the owner asks for that specific run after you have told them what it costs: the workflow, the runners, about how many minutes, and whether those minutes are billed.
+- A request to promote, tag, release, deploy or finish something is not a request for a run. Say which run would be needed and what it costs, then wait for the answer.
+- **Never suggest GitHub Actions as a fallback** when something else fails. Report what could not be built or checked.
+
 ## Rules
 
 - **The cost budget in `docs/design.md` comes first.** Nothing runs while nothing is recorded; at most 8 items, one encoder each. Assume a PC without a usable graphics card: camera frames are taken in RAM before they reach it, a canvas is only for scenes and sources that are drawn. The stream goes first. Tests check it.
@@ -13,13 +21,13 @@ OBS Studio plugin (C++17, libobs and OBS's C frontend interface; no Qt in the pl
 - Never commit OBS or Qt binaries, or OBS source files. Downloads go to `.cache/`, results to `dist/`; both are git-ignored.
 - The version stays `0.1.2` (it is in `CMakeLists.txt` only). Raise it, or make a git tag, only when the owner asks. Tell installers apart by their SHA-256.
 - `packaging/` and `src/platform/` (Linux and macOS packages, what differs between the systems) are the same in all NTJ plugins, except `packaging/plugin.env`; change them together. Packages for Linux are built on Ubuntu 26.04, those for macOS on GitHub's `macos-15`. There is no Apple developer certificate: ad-hoc signing only, and the README says what users must do.
-- Full builds run on a GitHub runner, not on the developer PC (owner rule): push a work branch, start `release.yml` on it by hand (it builds and tries the plugin for Windows, Linux and macOS) and merge into `dev` only when it is green. Locally only short, scoped tests in capped containers. For a quick look at one test, use an empty build directory or touch the sources first: a kept one with sources that were copied with old time stamps mixes old and new objects without a word (that once gave a false alarm of 100 % lost pictures).
+- Never use GitHub Actions for tests or build checks (owner rule 2026-12-26, replaces "merge only when `release.yml` is green"). Before a merge into `dev`, run short, scoped tests locally in capped containers, and say in the pull request what was not checked (Windows, macOS, the real OBS). `release.yml` only makes release files. For a quick look at one test, use an empty build directory or touch the sources first: a kept one with sources that were copied with old time stamps mixes old and new objects without a word (that once gave a false alarm of 100 % lost pictures).
 
 ## Git
 
 - `main` is the default branch; work goes on branches off `dev` and is merged into `dev`. Promote to `main` only when the owner asks.
 - Every GitHub Actions workflow is `workflow_dispatch` (or `workflow_call`) only, because CI minutes cost money. `.github/workflows/release.yml` builds, tests and tries in the real OBS what a plugin has: Linux and Windows on GitHub-hosted `ubuntu-24.04`, the side panel on `windows-2022`, macOS on `macos-15` and `macos-15-intel` (free for a public repository). It keeps all files, named `<plugin>-<version>-<platform>.<ext>`, with the SHA-256 file for 1 day as an artifact named `<plugin>-<version>-<short commit>`. Started on a tag `vX.Y.Z` that equals the version in `CMakeLists.txt`, it also makes a DRAFT release. Third-party actions are pinned to full commit SHAs with the version in a comment; no caches, no secrets except `GITHUB_TOKEN`. The file is the same, byte for byte, in ntj-obs-mcam: change it there and copy it.
-- Every promotion to `main` is followed by a build of the installer: start the release workflow by hand on `main` (`gh workflow run release.yml --ref main`). The workflow itself stays manual-only; no automatic trigger.
+- A promotion to `main` does not start a build. When new installers are needed, tell the owner what a run of `release.yml` on `main` costs and wait for the answer (rule at the top). The workflow stays manual-only; no automatic trigger.
 - Tags go on `main` only, after a promotion, and only when the owner asks.
 
 ## Public repository
