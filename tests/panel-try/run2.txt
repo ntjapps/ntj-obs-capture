@@ -6,7 +6,9 @@ place
 expect badge Not recording
 grab restored
 click start
-wait 16000
+# Half a minute, not less: a machine that is too slow for both files needs some seconds until the multiview is ended and its file
+# closed, and the other one must then record well again.
+wait 30000
 expect badge RECORDING
 # Two files were started. A machine without a graphics card can be too slow for both: then the plugin ends the multiview so that
 # the other file goes on (headless_test --multiview checks that), and this says "1 of 2 files".
