@@ -11,6 +11,8 @@ expect badge RECORDING
 # Two files were started. A machine without a graphics card can be too slow for both: then the plugin ends the multiview so that
 # the other file goes on (headless_test --multiview checks that), and this says "1 of 2 files".
 expect summary of 2 files
+# neither of them failed to start
+no-text Failed
 expect rows Panel colour
 expect rows Multiview
 expect rows Recording

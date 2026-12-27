@@ -126,6 +126,8 @@ public:
 	// can_half: some item can update its picture at half rate. can_end: OBS streams; without a stream nothing is ended.
 	Action update(Load load, bool can_half, bool can_end = true);
 	void set_give_up_after(int ends) { p_.give_up_after_ends = ends < 1 ? 1 : ends; }
+	// A file was just ended for another reason: what lagged until now does not count for the next end.
+	void relieve() { bad_ = heavy_run_ = 0; }
 	bool half() const { return half_; }
 	bool sticky() const { return sticky_; } // half rate stays until the session ends
 
@@ -168,8 +170,21 @@ private:
 
 // The multiview gives way when the files lose pictures, also when nothing streams: it is on by default, and a PC without a
 // graphics card can be too slow to draw it beside the others. First it is redrawn half as often; when another file still loses
-// pictures, it is ended. It takes some seconds, so that a short stutter does not cost the rest of the multiview.
-Guard::Params give_way_params();
+// pictures, it is ended. That takes some seconds of the OTHER files, so that neither a short stutter nor pictures that only the
+// multiview loses cost the rest of it.
+class GiveWay {
+public:
+	static constexpr int kBadSecondsToEnd = 5;   // at half rate, and a good second takes one off
+	static constexpr int kHeavySecondsToEnd = 3; // in a row
+	// Once a second while the multiview records: the largest share of pictures (percent) that a file lost in that second, of
+	// all files and of those beside the multiview. Returns Half, Full, End or None.
+	Guard::Action update(double worst, double others);
+	bool half() const { return rate_.half(); }
+
+private:
+	Guard rate_; // only for the half rate
+	int bad_ = 0, heavy_run_ = 0;
+};
 Guard::Load loss_load(double percent); // what a second is like in which this share of a file's pictures was lost
 
 // Pictures of a canvas file for which OBS drew nothing new, because its thread lagged. Told at every draw of the canvas with OBS's

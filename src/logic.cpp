@@ -428,18 +428,30 @@ uint32_t parse_limit(const std::string &text)
 	return (uint32_t)v;
 }
 
-Guard::Params give_way_params()
-{
-	Guard::Params p;
-	p.heavy_seconds_to_end = 3;
-	return p;
-}
-
 Guard::Load loss_load(double percent)
 {
 	if (percent < LossWatch::kLossyPercent)
 		return Guard::Load::Ok;
 	return percent >= Guard::Params().heavy_percent ? Guard::Load::Heavy : Guard::Load::Bad;
+}
+
+Guard::Action GiveWay::update(double worst, double others)
+{
+	const Guard::Action a = rate_.update(loss_load(worst), true, false);
+	if (a != Guard::Action::None || !rate_.half()) {
+		bad_ = heavy_run_ = 0; // each step gets its time to help
+		return a;
+	}
+	const Guard::Load load = loss_load(others);
+	if (load == Guard::Load::Ok)
+		bad_ = std::max(0, bad_ - 1);
+	else
+		bad_++;
+	heavy_run_ = load == Guard::Load::Heavy ? heavy_run_ + 1 : 0;
+	if (bad_ < kBadSecondsToEnd && heavy_run_ < kHeavySecondsToEnd)
+		return Guard::Action::None;
+	bad_ = heavy_run_ = 0;
+	return Guard::Action::End;
 }
 
 bool LossWatch::update(uint64_t lost_delta, uint64_t slots_delta)

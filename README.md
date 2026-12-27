@@ -493,7 +493,7 @@ Once a second the plugin looks whether OBS lags: a second counts as bad when 3 o
 3. **30 good seconds:** the full rate comes back. If OBS lags again within 5 minutes, the half rate stays until the recording ends.
 4. **Ending files does not help at all:** after 2 files (or half of them, when more than 5 record) without one good second in between, the plugin gives up, says so, and leaves the other files alone.
 
-**Without a stream, no file is ended.** Only the half rate applies then.
+**Without a stream, this protection ends no file.** Only the half rate applies then. The multiview can still be ended when the other files lose pictures, also without a stream and with "Put the stream first" unticked, see [The file](#the-file).
 
 ## Example setups
 
@@ -652,7 +652,7 @@ PICTURES ARE LOST: the processor is too slow for all these files. In the setting
 Camera left: recording, 96.2 MB [obs_x264] - PICTURES ARE LOST (12% so far): the processor is too slow
 ```
 
-About 10 seconds after it is good again, the line changes to "pictures were lost earlier (12% in all)". There is also one message for the whole recording. At the end the status lists every file that got the warning or lost 1 percent or more. **The plugin does not end files for this.** The missing pictures cannot be brought back.
+About 10 seconds after it is good again, the line changes to "pictures were lost earlier (12% in all)". There is also a message, once for the whole recording. While the multiview records beside other files, it waits 8 seconds, because the multiview can make room by itself. If the multiview is ended for this, another message says so, and the one about lost pictures only follows, 15 seconds later, when files still lose pictures. At the end the status lists every file that got the warning or lost 1 percent or more. **The multiview is the only file that the plugin ends for this.** The missing pictures cannot be brought back.
 
 What to do: stop, untick "Record the multiview" first and then some cameras, start again. Or close other programs. After a recording, OBS's log has a line for every file, for example `'Camera left': pictures lost: 0 of 5400`. If a file jerks and the count is 0, look at the camera or its connection.
 

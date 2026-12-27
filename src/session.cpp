@@ -541,7 +541,7 @@ public:
 	bool loss_reported = false;       // the one message about lost pictures has been given
 	bool loss_waits = false;          // that message is due at `loss_at`, if a file still loses pictures then
 	Clock::time_point loss_at;
-	Guard give_way{give_way_params()}; // the multiview makes room for the other files
+	GiveWay give_way;                 // the multiview makes room for the other files
 	Clock::time_point t_start = Clock::now();
 	std::vector<std::pair<std::string, bool>> pending; // texts of files that were lost, shown together; held on air or not
 	Clock::time_point pending_since;
@@ -1320,8 +1320,7 @@ public:
 	void give_way_step()
 	{
 		Item *mv = nullptr;
-		double worst = 0;
-		bool others_lose = false;
+		double worst = 0, others = 0;
 		std::string names;
 		for (auto &it : items) {
 			if (!records(*it))
@@ -1329,14 +1328,16 @@ public:
 			if (it->multiview)
 				mv = it.get();
 			worst = std::max(worst, it->lost_now);
-			if (!it->multiview && it->lost_now >= LossWatch::kLossyPercent) {
-				others_lose = true;
+			if (it->multiview)
+				continue;
+			others = std::max(others, it->lost_now);
+			if (it->lost_now >= LossWatch::kLossyPercent) {
 				names += (names.empty() ? "'" : ", '") + it->name + "'";
 			}
 		}
 		if (!mv)
 			return;
-		switch (give_way.update(loss_load(worst), true, others_lose)) {
+		switch (give_way.update(worst, others)) {
 		case Guard::Action::Half:
 			LOG(LOG_WARNING, "pictures are lost: the multiview is redrawn half as often");
 			redraw_multiview(*mv);
@@ -1350,6 +1351,7 @@ public:
 			notify_user("The file of the multiview was ended: the processor is too slow for all the files, and pictures were lost in the file of " + names +
 					    ". The other files go on. If this comes again, untick 'Record the multiview' in the NTJ Capture settings.",
 				    hold_on_air(Msg::LostPictures));
+			guard.relieve(); // first see whether this helps the stream too, before the guard ends a camera
 			// If it does not help, the owner is told that too. "Losing" takes about 10 good seconds to clear.
 			loss_waits = !loss_reported;
 			loss_at = Clock::now() + std::chrono::seconds(15);
