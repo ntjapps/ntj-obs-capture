@@ -437,7 +437,7 @@ void source_defaults(obs_data_t *d)
 	obs_data_set_default_string(d, "start_with", "record");
 	obs_data_set_default_bool(d, "guard", true);
 	obs_data_set_default_bool(d, "switch_log", true);
-	obs_data_set_default_bool(d, "multiview", true);
+	obs_data_set_default_bool(d, "multiview", false);
 }
 
 obs_properties_t *source_properties(void *data)

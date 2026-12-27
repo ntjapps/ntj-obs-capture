@@ -585,7 +585,7 @@ struct Opt {
 	bool debug_lag = false;
 	std::string fail_item;
 	std::string start_with = "record";
-	bool multiview = false; // on by default in the plugin; it has a test of its own
+	bool multiview = false; // it has a test of its own
 	int stop_wait = 0; // seconds; measurements on a saturated machine need longer than the default to drain
 	std::string output_id; // another output instead of mp4_output (the abandon test)
 };
@@ -3273,7 +3273,7 @@ static Rgb rgb_at(const Info &i, int x, int y)
 
 static int multiview_main(const char *plugin, const char *data)
 {
-	step("the multiview: on by default, red around the live scene, green around the selected one");
+	step("the multiview: off by default; when it is on, red around the live scene, green around the selected one");
 	if (!init_env(plugin, data, 1920, 1080, 60, "multiview"))
 		return 1;
 	obs_set_ui_task_handler(ui_queue);
@@ -3321,12 +3321,23 @@ static int multiview_main(const char *plugin, const char *data)
 		before += obs_source_showing(src[i]) ? 1 : 0;
 	CHECK(before == 1, "only the live scene is showing before: %ld", before);
 	start_rec();
+	ui_sleep(1.0);
+	CHECK(idle() && !obs_source_showing(src[3]), "the multiview is off by default:\n%s", status().c_str());
+	stop_rec();
+	// only its tick is set
+	{
+		obs_data_t *d = obs_data_create();
+		obs_data_set_bool(d, "multiview", true);
+		obs_source_update(g_settings, d);
+		obs_data_release(d);
+	}
+	start_rec();
 	bool all = false;
 	for (int i = 0; i < 100 && !all; i++) {
 		ui_sleep(0.1);
 		all = count_in(status(), "Multiview: recording,") == 1;
 	}
-	CHECK(all, "the multiview is recorded with the default settings:\n%s", status().c_str());
+	CHECK(all, "the multiview is recorded when only its tick is set:\n%s", status().c_str());
 	CHECK(obs_source_showing(src[3]) && !obs_source_active(src[3]), "a scene in the multiview is showing, never active");
 
 	// 0 to 3 s: scene 1 is live. Then Studio Mode with scene 3 selected. At 6 s a long fade to scene 3: red at its start.

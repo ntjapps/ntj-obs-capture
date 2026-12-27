@@ -1,5 +1,4 @@
-# First start, dark theme: nothing is set up. Nothing is started here: the multiview would be recorded in the size of the screen,
-# which a machine without a graphics card cannot always draw in time (run2.txt records it in a small picture). See src/dock/try/obs_driver.cpp for the steps.
+# First start, dark theme: nothing is set up, so a start is refused (the multiview is off by default). See src/dock/try/obs_driver.cpp for the steps.
 dock
 show-dock
 wait 3000
@@ -10,4 +9,9 @@ grab idle
 click settings
 wait 2000
 dialog settings-window
+click start
+wait 1500
+expect warning No source or scene is ticked
+expect badge Not recording
+grab refused
 close

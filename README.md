@@ -1,6 +1,6 @@
 # ntj-obs-capture
 
-A plugin for OBS Studio on Windows, Linux and macOS. It records chosen cameras, sources and scenes, each to a video file of its own, while OBS records (or streams, if you choose that). This is often called an "ISO recorder". You get the raw footage of every camera, for editing later. It also records the multiview: all scenes in one picture, with a red box around the live one.
+A plugin for OBS Studio on Windows, Linux and macOS. It records chosen cameras, sources and scenes, each to a video file of its own, while OBS records (or streams, if you choose that). This is often called an "ISO recorder". You get the raw footage of every camera, for editing later. It can also record the multiview: all scenes in one picture, with a red box around the live one.
 
 It is built to cost as little of the PC as possible. It is free and open source, licence GPL-2.0-or-later.
 
@@ -14,7 +14,7 @@ It is built to cost as little of the PC as possible. It is free and open source,
 ## What it does
 
 - **One file for each thing you tick**: cameras, phones, NDI sources, other sources, whole scenes. At most 8 files in all.
-- **It records the multiview**, one file with all scenes in one picture: the live scene in a red box, the selected one in a green box. This is on by default. See [The multiview](#the-multiview).
+- **It can record the multiview**, one file with all scenes in one picture: the live scene in a red box, the selected one in a green box. This is off by default. See [The multiview](#the-multiview).
 - **It starts and stops with OBS's recording.** You can also let it follow the stream, or start it by hand.
 - **Every file has OBS's main sound**, so you can line the files up in the editor. The camera's own microphone can go on a second sound track.
 - **The stream goes first.** If the stream lags (OBS's own, or that of ntj-obs-vertical), the plugin slows its own files down, and if that does not help it ends one.
@@ -64,7 +64,7 @@ What it does not do:
 - **A processor with room to spare.** Without a hardware encoder, one file of 720p at 30 pictures per second needs about 0.3 to 0.4 of a processor core on a small, older PC, and 0.13 of a core of a server. See [Resource use and delay](#resource-use-and-delay).
 - **Free disk space.** The plugin does not start with less than 2 GB, and it stops when less than 2 GB is left. See [How much disk space](#how-much-disk-space).
 - **A disk that is formatted as NTFS or exFAT.** A FAT32 disk cannot hold a file of 4 GB or more.
-- **A graphics card is not needed for cameras.** It matters for scenes, drawn sources and the multiview: without one, they cost much more. The multiview is on by default, so read [What the multiview costs](#what-the-multiview-costs).
+- **A graphics card is not needed for cameras.** It matters for scenes, drawn sources and the multiview: without one, they cost much more. The multiview is off by default. Before you tick it, read [What the multiview costs](#what-the-multiview-costs).
 
 ## Install
 
@@ -185,9 +185,9 @@ Do this on a quiet day, not before a service.
 
 1. **Check OBS's recording folder.** OBS, Settings, Output. The plugin writes into the same folder.
 2. **Open Tools, "NTJ Capture settings".** Scroll down to the list of your scenes and sources.
-3. **Tick one or two cameras.** Leave everything else as it is. Tick the camera itself, not the scene it is in: that is much cheaper. "Record the multiview" is ticked already. Untick it if you do not want that file, or if this PC has no graphics card and the stream lags.
+3. **Tick one or two cameras.** Leave everything else as it is. Tick the camera itself, not the scene it is in: that is much cheaper. If you also want [the multiview](#the-multiview) as a file, tick "Record the multiview".
 4. **Close the window with OK.** Cancel puts the old values back.
-5. **Press "Start Recording" in OBS.** The camera files and the multiview start with it.
+5. **Press "Start Recording" in OBS.** The camera files start with it.
 6. **Look at the status.** Open "NTJ Capture settings" again and press **"Refresh this text"**. It should look like this:
 
    ```
@@ -195,7 +195,6 @@ Do this on a quiet day, not before a service.
    A changed tick counts from the next start (Stop now, then Start now).
    Camera left: recording, 120.4 MB [obs_x264]
    Camera right: recording, 118.9 MB [obs_x264]
-   Multiview: recording, 97.3 MB [obs_x264]
    Free space: 412.30 GB
    ```
 
@@ -257,7 +256,7 @@ Next to the name of a file that is being recorded is a small round label with it
 
 The last line is the **disk time**: how long the free space lasts, until the 2 GB at which the plugin ends the recording. It is an estimate from how fast the files grew in the last minute, so it moves with the pictures. It says "measuring" for the first 10 seconds, and there is a warning below 30 minutes. It is shown only while files record.
 
-The multiview is one of the files, with the name "Multiview". While nothing is recorded, the panel lists no files: what is ticked is in the settings.
+When it is ticked, the multiview is one of the files, with the name "Multiview". While nothing is recorded, the panel lists no files: what is ticked is in the settings.
 
 ### The buttons
 
@@ -292,7 +291,7 @@ All files of one recording are in a new folder inside OBS's recording folder. It
 | File | What it is |
 |---|---|
 | `<name>.mp4` | One for each item, named after the source or scene. Characters that Windows forbids become `_`. Equal names get " (2)" and so on. |
-| `Multiview.mp4` | [The multiview](#the-multiview), unless you untick it |
+| `Multiview.mp4` | [The multiview](#the-multiview), if you tick it |
 | `start-times.txt` | When each file begins, in milliseconds and pictures after the first one, and why a file ended early |
 | `switch-log.jsonl`, `switch-segments.csv` | [The switching log](#the-switching-log) |
 
@@ -319,11 +318,11 @@ These are rough estimates, made with the same formula that the NTJ Doctor uses b
 | 1280x720 | about 1.6 GB per hour | about 2.4 GB per hour | about 3.4 GB per hour |
 | 1920x1080 | about 3.4 GB per hour | about 5.4 GB per hour | about 7.6 GB per hour |
 
-Four cameras at the default setting are then about 10 GB per hour. The multiview counts as one more file. After 10 seconds of recording the [NTJ Doctor](#ntj-doctor) shows the measured figure for your own cameras.
+Four cameras at the default setting are then about 10 GB per hour. The multiview, if you tick it, counts as one more file. After 10 seconds of recording the [NTJ Doctor](#ntj-doctor) shows the measured figure for your own cameras.
 
 ## The multiview
 
-The plugin records a multiview into **`Multiview.mp4`**: the preview, the program and your scenes in one picture. It shows afterwards what the operator had to choose from, and what he took. **It is on by default**, also when nothing else is ticked. The multiview window of OBS need not be open.
+The plugin can record a multiview into **`Multiview.mp4`**: the preview, the program and your scenes in one picture. It shows afterwards what the operator had to choose from, and what he took. **It is off by default.** To turn it on, tick "Record the multiview (all scenes in one picture: live in a red box, selected in a green box)" in the settings and close the window with OK. It counts from the next start, and it can also be recorded alone, with nothing else ticked. The multiview window of OBS need not be open.
 
 ### What it shows
 
@@ -380,7 +379,7 @@ Real scenes with cameras and web pages cost more. That was not measured. In anot
 
 ### Turn it off
 
-Untick "Record the multiview (all scenes in one picture: live in a red box, selected in a green box)" in the settings. While it is off, it costs nothing.
+Untick "Record the multiview" in the settings. While it is off, it costs nothing.
 
 ## The switching log
 
@@ -460,7 +459,7 @@ Tools, **"NTJ Capture settings"**. Always close the window with OK. Do not press
 | Frame rate | 30 (default, cheapest) | "60 (costs more)" for fast movement. A file never has more pictures than OBS makes: with OBS at 30 it stays 30. With OBS at 50, the choice 30 gives 25. |
 | Put the stream first (end the last file if the stream lags) | on | Protects the stream, see [below](#how-the-stream-is-protected). Untick it only when the files matter more than the stream. |
 | Write a switching log (which camera was live or selected, and when) | on | See [The switching log](#the-switching-log) |
-| Record the multiview (all scenes in one picture: live in a red box, selected in a green box) | on | One more file, `Multiview.mp4`, see [The multiview](#the-multiview). Untick it when you do not need it, or when the stream lags on a PC without a graphics card. |
+| Record the multiview (all scenes in one picture: live in a red box, selected in a green box) | off | One more file, `Multiview.mp4`, see [The multiview](#the-multiview). Leave it off on a PC without a graphics card. |
 | (the list of scenes and sources) | nothing ticked | Tick what to record, at most 8. With 8 ticked there is no room for the multiview. "(not found)" behind a name means that the source is gone: untick it. |
 | own sound of ... | off | Puts the sound of this source on track 2. Costs about 0.02 to 0.06 of a processor core for each. |
 
@@ -501,7 +500,7 @@ Once a second the plugin looks whether OBS lags: a second counts as bad when 3 o
 
 - Settings: all defaults. Tick the two or three cameras.
 - OBS: press "Start Recording" as usual.
-- Result: OBS's own file with the finished program, one 720p file for each camera, and the multiview.
+- Result: OBS's own file with the finished program, and one 720p file for each camera.
 
 ### Gaming laptop with an AMD processor and AMD graphics
 
@@ -522,7 +521,7 @@ Once a second the plugin looks whether OBS lags: a second counts as bad when 3 o
 ### A small PC without a graphics card
 
 - Tick cameras only. No scenes, no browser, no window.
-- Untick "Record the multiview". It draws all scenes once more, and here the processor has to do that. Keep it only if a test with everything on shows that the stream does not lag.
+- Leave "Record the multiview" unticked. It draws all scenes once more, and here the processor has to do that. Tick it only if a test with everything on shows that the stream does not lag.
 - Set the cameras themselves to 1280x720 at 30, or 1920x1080 at 30. These sizes take the fast way.
 - Record at most 3 cameras, and only when this PC does not stream. See [How many cameras](#how-many-cameras-can-a-pc-record).
 
@@ -535,7 +534,7 @@ Once a second the plugin looks whether OBS lags: a second counts as bad when 3 o
 
 - One scene for each camera, Studio Mode on, all cameras ticked, switching log on.
 - Then follow [Use it as a data set](#use-it-as-a-data-set).
-- The multiview shows the same choices to a person who looks at them. The program that you teach needs the camera files and the log.
+- Tick "Record the multiview" if you like: it shows the same choices to a person who looks at them. The program that you teach needs the camera files and the log.
 
 ## Together with the other NTJ plugins
 
@@ -671,7 +670,7 @@ First read the status: Tools, "NTJ Capture settings", "Refresh this text". For m
 | Message | What to do |
 |---|---|
 | "Not recording." while OBS only streams | Set "Start and stop with" to "OBS stream", or press "Start now". |
-| "No source or scene is ticked in the NTJ Capture settings." | Nothing is ticked, and the multiview is unticked too. Tick at least one camera and close the window with OK. When OBS starts the files and nothing was ever ticked, this is only in the status and the log, with no box. |
+| "No source or scene is ticked in the NTJ Capture settings." | Nothing is ticked, also not the multiview (it is off by default). Tick at least one camera and close the window with OK. When OBS starts the files and nothing was ever ticked, this is only in the status and the log, with no box. |
 | "Nothing is ticked for this scene collection: ... belong to another scene collection ..." | Nothing at all is recorded (the multiview is unticked too). Tick the cameras here again. OBS gives every source a new number when a collection is copied. |
 | "Only the multiview is recorded: the sources ticked in the NTJ Capture settings belong to another scene collection ..." | **The cameras are not recorded.** Tick them here again, then "Stop now" and "Start now". The status and the side panel say it at each start. The box comes once for each scene collection until OBS is closed, and again each time a recording goes on after a change of the scene collection. |
 | "The camera files could not go on in the new scene collection. Only the multiview is recorded: ..." | You changed the scene collection while recording, and none of the ticked sources is in the new one. Tick the cameras here, then "Stop now" and "Start now". |
@@ -757,7 +756,7 @@ The status shows the encoder in brackets: `obs_x264` is the processor, `obs_qsv1
 | My last change of the settings is gone after a restart | It could not be saved: OBS's log says "cannot save the settings to ...". The settings before that change are still there. |
 | "THIS WINDOW SHOWS THE SETTINGS OF ANOTHER PROFILE. ..." in the status | The profile was changed while the window was open. Close it and open it again. |
 | A changed tick does nothing | It counts from the next start. Press "Stop now", then "Start now". |
-| There is a file `Multiview.mp4` that I did not ask for | It is on by default. Untick "Record the multiview" in the settings. |
+| There is a file `Multiview.mp4` that I did not ask for | "Record the multiview" is ticked in the settings. Untick it. |
 | The multiview has no green box | OBS is not in Studio Mode, or the selected scene is the live one, or it is not among the scenes in the picture. |
 | A scene is missing in the multiview | "Show in Multiview" is unticked for it, or there are more scenes than places. Choose a layout with more scenes in OBS's settings. |
 | The multiview has no names | "Show scene names" is off in OBS's settings, or this OBS has no text plugin. |
@@ -1040,7 +1039,7 @@ And by part:
 | Cameras | Test cameras made by the test: many formats, sizes, rates and delays, 8 at once | Real cameras, the phone source of ntj-obs-mcam |
 | Disk | A folder that cannot be written, files that never finish (a stand-in for the output); on Linux the settings and the switching table on a small file system that is full | Camera files on a disk that is really full, a disk that hangs, a full disk on Windows, eight items on a slow disk |
 | Length | Short recordings | Hours |
-| Multiview | Linux, real libobs with software OpenGL and a stand-in for OBS's window (`headless_test --multiview`, all 54 checks passed): 4 scenes with one drawing in each, and one test camera beside it. The trial in the real OBS records it as a second file beside a colour picture, 640x360 at 30, one scene, about 26 seconds, no graphics card: 4 of 776 pictures lost on Linux and 4 of 768 on Windows. The two Macs were too slow for it, see the Mac with an Intel processor above. | A graphics card, a real Mac, a real camera, scenes with web pages, hours. No test looks at the names and the safe areas in the picture, at the other layouts in a recorded file, or at the half rate of the multiview when the stream lags. |
+| Multiview | Linux, real libobs with software OpenGL and a stand-in for OBS's window (`headless_test --multiview`, all 55 checks passed): 4 scenes with one drawing in each, and one test camera beside it. The trial in the real OBS records it as a second file beside a colour picture, 640x360 at 30, one scene, about 26 seconds, no graphics card: 4 of 776 pictures lost on Linux and 4 of 768 on Windows. The two Macs were too slow for it, see the Mac with an Intel processor above. | A graphics card, a real Mac, a real camera, scenes with web pages, hours. No test looks at the names and the safe areas in the picture, at the other layouts in a recorded file, or at the half rate of the multiview when the stream lags. |
 | Switching log | Linux, real libobs, test cameras | OBS on Windows, a real camera, hours |
 | NTJ Doctor section | Unit tests, and in a real libobs | The window in OBS on Windows |
 
@@ -1066,8 +1065,8 @@ In more detail, what `./build.sh linux` checks:
   - a camera whose pictures OBS cannot convert (a stand-in lets OBS's scaler fail)
   - the process killed in the middle: the files open, as soon as OBS has written their first piece (64 KB, see [Known limits](#known-limits))
   - nothing exists before the start and after the stop, and the stop returns at once
-- **The multiview:** in unit tests, that each layout has at least 8 places and that no picture is stretched or covers another. In a real libobs, from the colours in the recorded file: it is recorded with the default settings, red around the live scene, green around the selected one in Studio Mode, red during a fade before OBS reports the new scene, preview and program, a scene that is deleted while it records, and red around a scene that gets another name while its copy is on air. Also that scenes are held as visible and never as active, that all are let go of after the stop and when the scene collection changes, that no file is made when it is unticked, and that it gives way to 8 cameras and the status says so. With ticks of another scene collection, the status says at each start that only the multiview is recorded, and the box comes at the first start only.
-- **Not in `build.sh`: the trial in the real OBS** (`tests/panel-try/`, run by the release workflow). The first start of OBS only looks at the panel and the settings window and records nothing. The second start records two files, a colour source and the multiview, and checks the panel.
+- **The multiview:** in unit tests, that each layout has at least 8 places and that no picture is stretched or covers another. In a real libobs, from the colours in the recorded file: it is off by default and recorded when only its tick is set, red around the live scene, green around the selected one in Studio Mode, red during a fade before OBS reports the new scene, preview and program, a scene that is deleted while it records, and red around a scene that gets another name while its copy is on air. Also that scenes are held as visible and never as active, that all are let go of after the stop and when the scene collection changes, that no file is made when it is unticked, and that it gives way to 8 cameras and the status says so. With ticks of another scene collection, the status says at each start that only the multiview is recorded, and the box comes at the first start only.
+- **Not in `build.sh`: the trial in the real OBS** (`tests/panel-try/`, run by the release workflow). The first start of OBS looks at the panel and the settings window, and at a start that is refused because nothing is ticked. The second start records two files, a colour source and the multiview, and checks the panel.
 - **The switching log:** the table and the files, what listens to OBS in a real libobs, and the whole plugin: cuts, a fade, a camera shown for a quarter of a second, Studio Mode with a choice that goes live and one that is dropped, the setting off, a folder that cannot be written, a process that is killed. The picture numbers were compared with OBS's program picture: 0 to 2 pictures late, never early (3 once, on a PC that was overloaded on purpose). Not part of `build.sh`: `tests/run_tests.sh` runs the tests of the table also with the address, undefined-behaviour and thread checkers, and `tests/crosscheck.sh` compares the tables of the plugin and of `tools/switch_labels.py`.
 
 ## Licence

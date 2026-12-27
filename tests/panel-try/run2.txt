@@ -1,5 +1,5 @@
-# Second start, light theme, with one colour source that is ticked (profile/ and config/). The profile says nothing about the
-# multiview, so it is recorded too: that is the default. profile/basic.ini gives OBS a small
+# Second start, light theme, with one colour source that is ticked (profile/ and config/). The multiview is ticked there too
+# (it is off by default), so two files are recorded. profile/basic.ini gives OBS a small
 # picture: without it OBS takes the size of the screen, which a machine without a graphics card cannot always draw in time.
 wait 1000
 place

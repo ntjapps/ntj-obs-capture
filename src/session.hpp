@@ -22,7 +22,7 @@ struct Config {
 	uint32_t limit = 720;          // short side; 0 = the size of the source
 	uint32_t fps = 30;             // 30 | 60
 	bool guard = true;
-	bool multiview = true;         // one more file: the multiview (src/multiview.hpp)
+	bool multiview = false;        // one more file: the multiview (src/multiview.hpp)
 	bool switch_log = true;        // write switch-log.jsonl and switch-segments.csv next to the files
 	int stop_wait_s = 5;           // how long a file may take to finish before it is ended by force
 	bool debug_lag = false;        // tests: pretend that the main output lags

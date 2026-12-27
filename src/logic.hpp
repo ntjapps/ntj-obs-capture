@@ -168,7 +168,7 @@ private:
 	bool losing_ = false, ever_ = false;
 };
 
-// The multiview gives way when the files lose pictures, also when nothing streams: it is on by default, and a PC without a
+// The multiview gives way when the files lose pictures, also when nothing streams: a PC without a
 // graphics card can be too slow to draw it beside the others. First it is redrawn half as often; when another file still loses
 // pictures, it is ended. That takes some seconds of the OTHER files, so that neither a short stutter nor pictures that only the
 // multiview loses cost the rest of it.
