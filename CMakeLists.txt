@@ -48,7 +48,7 @@ if(WIN32)
   target_link_libraries(doctor_core PUBLIC advapi32)
 endif()
 
-add_library(ntj_capture_core STATIC src/logic.cpp src/pacing.cpp src/scale_kernels.cpp src/scale_packed.cpp src/doctor_section.cpp src/switch_log.cpp src/safe_file.cpp
+add_library(ntj_capture_core STATIC src/logic.cpp src/multiview_layout.cpp src/pacing.cpp src/scale_kernels.cpp src/scale_packed.cpp src/doctor_section.cpp src/switch_log.cpp src/safe_file.cpp
   src/dock/panel_text.cpp)
 target_include_directories(ntj_capture_core PUBLIC src)
 target_compile_options(ntj_capture_core PRIVATE -Wall -Wextra)
@@ -114,6 +114,7 @@ if(NTJ_BUILD_PLUGIN)
   add_library(ntj-obs-capture MODULE
     src/plugin-main.cpp
     src/session.cpp
+    src/multiview.cpp
     src/settings.cpp
     src/own_sound.cpp
     src/frame_tap.cpp

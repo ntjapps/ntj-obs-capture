@@ -233,6 +233,13 @@ inline const char *loss_cause(bool cannot_convert)
 	return cannot_convert ? "OBS cannot convert the pictures of this camera" : "the processor is too slow";
 }
 
+// What to untick when the PC is too slow. The multiview goes first: OBS has to draw every scene once more for it.
+// `multiview`: it is one of the files; `others`: there are other files too.
+inline const char *what_to_untick(bool multiview, bool others)
+{
+	return !multiview ? "untick some cameras" : others ? "untick 'Record the multiview' first, then some cameras" : "untick 'Record the multiview'";
+}
+
 // Which texts wait while OBS streams. A text that says that a camera file is not being written at all (a start that failed)
 // is never held: the owner must see it while he can still do something. What is lost later (a file that ended, lost
 // pictures, the guard) is held, because a box over a live program can take the keyboard.

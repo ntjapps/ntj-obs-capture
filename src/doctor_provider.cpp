@@ -9,6 +9,7 @@
 #include "doctor/sysinfo.hpp"
 #include "doctor_section.hpp"
 #include "frame_tap.hpp"
+#include "multiview.hpp"
 #include "session.hpp"
 #include "settings.hpp"
 #include "version.hpp"
@@ -56,6 +57,19 @@ std::string doctor_section_json()
 	const Health now = session::health();
 	in.recording = now.active;
 	in.recording_seconds = now.seconds;
+	auto add_file = [&](DoctorFile &f) {
+		for (const FileHealth &h : now.files) {
+			if (h.name != f.name || h.multiview != f.multiview)
+				continue;
+			f.recording = h.recording;
+			f.bytes = h.bytes;
+			f.lost = h.lost;
+			f.slots = h.slots;
+			f.losing = h.losing;
+			f.ever_lost = h.ever_lost;
+		}
+		in.files.push_back(f);
+	};
 	for (const ItemDef &d : cfg.items) {
 		obs_source_t *src = obs_get_source_by_uuid(d.uuid.c_str());
 		if (!src)
@@ -69,17 +83,15 @@ std::string doctor_section_json()
 		f.src_h = f.canvas ? obs_source_get_height(src) : obs_source_get_base_height(src);
 		f.sound = d.sound && !f.canvas;
 		obs_source_release(src);
-		for (const FileHealth &h : now.files) {
-			if (h.name != f.name)
-				continue;
-			f.recording = h.recording;
-			f.bytes = h.bytes;
-			f.lost = h.lost;
-			f.slots = h.slots;
-			f.losing = h.losing;
-			f.ever_lost = h.ever_lost;
-		}
-		in.files.push_back(f);
+		add_file(f);
+	}
+	if (cfg.multiview && in.files.size() < kMaxItems) {
+		DoctorFile f;
+		f.name = multiview::kName;
+		f.canvas = f.multiview = true;
+		f.src_w = ovi.base_width;
+		f.src_h = ovi.base_height;
+		add_file(f);
 	}
 	return ntj::doctor::section_to_json(build_doctor_section(in));
 }

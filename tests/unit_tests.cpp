@@ -19,6 +19,7 @@
 #include "../src/doctor/section.hpp"
 #include "../src/doctor_section.hpp"
 #include "../src/logic.hpp"
+#include "../src/multiview_layout.hpp"
 #include "../src/pacing.hpp"
 #include "../src/safe_file.hpp"
 #include "../src/scale_kernels.hpp"
@@ -1459,6 +1460,26 @@ static void doctor_section()
 			CHECK(n.text.find("another scene collection") == std::string::npos);
 	}
 	{
+		DoctorInput in = base_input(); // the multiview is a file, but nothing that was ticked
+		DoctorFile mv = cam("Multiview", 1920, 1080);
+		mv.canvas = mv.multiview = true;
+		in.files.push_back(mv);
+		Section s = build_doctor_section(in);
+		CHECK_STR(s.state, "Nothing is ticked in the NTJ Capture settings. Only the multiview would be recorded.");
+		CHECK(!s.workloads.empty() && s.disk_kb_per_s > 0);
+		in.foreign = 3;
+		s = build_doctor_section(in);
+		CHECK_STR(s.state, "Nothing is ticked for this scene collection. Only the multiview would be recorded.");
+		CHECK(!s.notes.empty() && s.notes[0].text.find("3 ticks belong to another scene collection") == 0);
+		in.files.insert(in.files.begin(), cam("Cam 1", 1280, 720));
+		s = build_doctor_section(in);
+		CHECK_STR(s.state, "1 item is ticked, and the multiview; not recording now.");
+		in.recording = true;
+		in.files[1].recording = in.files[1].losing = true;
+		s = build_doctor_section(in);
+		CHECK(!s.notes.empty() && s.notes[0].text.find("untick 'Record the multiview' first, then some cameras") != std::string::npos);
+	}
+	{
 		DoctorInput in = base_input(); // 8 cameras on 2 cores, 4 threads: the plugin's own figure, not the doctor's estimate
 		for (int i = 0; i < 8; i++)
 			in.files.push_back(cam(("Cam " + std::to_string(i)).c_str(), 1280, 720));
@@ -1791,8 +1812,39 @@ static void panel_limits()
 	CHECK_EQ(std::strlen(s.warning), sizeof(s.warning) - 1);
 }
 
+static void test_multiview_layout()
+{
+	const float w = 1920, h = 1080;
+	const size_t scenes[] = {8, 8, 8, 8, 24, 18, 8, 9, 16, 25}; // by OBS's number of the layout; 6 has 4 in OBS
+	for (int kind = -1; kind <= 11; kind++) {
+		const MultiviewGrid g = multiview_grid(kind, w, h);
+		const bool known = kind >= 0 && kind <= 9;
+		CHECK(g.scenes.size() == (known ? scenes[kind] : 8));
+		CHECK(g.scenes.size() >= kMinScenes);
+		CHECK(g.main == !(kind >= 7 && kind <= 9));
+		std::vector<Rect> all = g.scenes;
+		if (g.main) {
+			all.push_back(g.preview);
+			all.push_back(g.program);
+		}
+		for (size_t i = 0; i < all.size(); i++) {
+			const Rect &a = all[i];
+			CHECK(a.x >= -0.1f && a.y >= -0.1f && a.x + a.w <= w + 0.1f && a.y + a.h <= h + 0.1f);
+			CHECK(std::fabs(a.w / a.h - w / h) < 0.01f); // no picture is stretched
+			for (size_t k = i + 1; k < all.size(); k++) {
+				const Rect &b = all[k];
+				CHECK(a.x + a.w <= b.x + 0.1f || b.x + b.w <= a.x + 0.1f || a.y + a.h <= b.y + 0.1f || b.y + b.h <= a.y + 0.1f);
+			}
+		}
+	}
+	const Rect in = inside_frame({10, 20, 100, 50}, 6);
+	CHECK(in.x == 16 && in.y == 26 && in.w == 88 && in.h == 38);
+	CHECK(box_of(true, true) == Box::Live && box_of(false, true) == Box::Selected && box_of(false, false) == Box::None);
+}
+
 int main()
 {
+	test_multiview_layout();
 	file_names();
 	unique_names();
 	sizes();

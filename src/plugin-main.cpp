@@ -4,6 +4,7 @@
 #include "doctor/doctor.hpp"
 #include "doctor_section.hpp"
 #include "frame_tap.hpp"
+#include "multiview.hpp"
 #include "session.hpp"
 #include "settings.hpp"
 #include "switch_log_obs.hpp"
@@ -58,6 +59,7 @@ bool obs_module_load(void)
 	ntjc::switchlog_obs::init(); // remembers OBS's user interface thread
 	ntjc::FrameTap::register_filter();
 	ntjc::session::register_view_source();
+	ntjc::multiview::register_source();
 	ntjc::settings::register_source();
 	ntjc::settings::init();
 	// The NTJ Doctor: two procedures and a private source; nothing runs while its window is closed.

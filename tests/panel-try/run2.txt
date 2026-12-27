@@ -1,4 +1,5 @@
-# Second start, light theme, with one colour source that is ticked (profile/ and config/). profile/basic.ini gives OBS a small
+# Second start, light theme, with one colour source that is ticked (profile/ and config/). The profile says nothing about the
+# multiview, so it is recorded too: that is the default. profile/basic.ini gives OBS a small
 # picture: without it OBS takes the size of the screen, which a machine without a graphics card cannot always draw in time.
 wait 1000
 place
@@ -7,8 +8,9 @@ grab restored
 click start
 wait 16000
 expect badge RECORDING
-expect summary 1 of 1 files
+expect summary 2 of 2 files
 expect rows Panel colour
+expect rows Multiview
 expect rows Recording
 # the codec of the file, from the encoder that OBS runs (without a graphics card always x264)
 expect row-codec H.264

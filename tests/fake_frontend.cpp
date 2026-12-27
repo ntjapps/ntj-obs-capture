@@ -33,6 +33,7 @@ std::vector<EventCb> g_events;
 std::vector<SaveCb> g_saves;
 std::string g_profile_path;
 config_t *g_config = nullptr;
+config_t *g_user_config = nullptr;
 obs_source_t *g_props_source = nullptr;
 int g_props_opened = 0;
 bool g_streaming = false, g_recording = false;
@@ -129,6 +130,27 @@ EXPORT bool obs_frontend_preview_program_mode_active(void)
 EXPORT obs_source_t *obs_frontend_get_current_preview_scene(void)
 {
 	return g_studio ? obs_source_get_ref(g_preview) : nullptr;
+}
+
+EXPORT void obs_frontend_get_scenes(struct obs_frontend_source_list *sources)
+{
+	obs_enum_scenes(
+		[](void *p, obs_source_t *s) {
+			if (obs_source_t *ref = obs_source_get_ref(s))
+				da_push_back(((obs_frontend_source_list *)p)->sources, &ref);
+			return true;
+		},
+		sources);
+}
+
+EXPORT config_t *obs_frontend_get_user_config(void)
+{
+	if (!g_user_config) {
+		config_open_string(&g_user_config, "");
+		config_set_default_bool(g_user_config, "BasicWindow", "MultiviewDrawNames", true);
+		config_set_default_bool(g_user_config, "BasicWindow", "MultiviewDrawAreas", true);
+	}
+	return g_user_config;
 }
 
 EXPORT int obs_frontend_get_transition_duration(void)
@@ -317,6 +339,9 @@ EXPORT void fake_reset(void)
 	if (g_config)
 		config_close(g_config);
 	g_config = nullptr;
+	if (g_user_config)
+		config_close(g_user_config);
+	g_user_config = nullptr;
 }
 
 } // extern "C"

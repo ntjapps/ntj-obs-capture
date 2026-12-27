@@ -28,6 +28,7 @@
 #endif
 
 #include "frame_tap.hpp"
+#include "multiview.hpp"
 #include "own_sound.hpp"
 #include "platform/threads.hpp"
 #include "safe_file.hpp"
@@ -354,6 +355,7 @@ struct Item {
 	obs_source_t *src = nullptr;
 	bool want_sound = false;
 	bool canvas_path = false;
+	bool multiview = false; // `src` is our own source that draws the multiview
 
 	std::vector<EncoderSpec> chain; // first choice first; the next one is used when one does not start
 	size_t chain_idx = 0;
@@ -466,7 +468,7 @@ public:
 			return;
 		switchlog_obs::Params p;
 		for (auto &it : items)
-			if (it->state != ItemState::Failed)
+			if (it->state != ItemState::Failed && !it->multiview) // the multiview is never on air itself
 				p.items.push_back({it->uuid, it->name, obs_source_is_scene(it->src) || obs_source_is_group(it->src)});
 		p.plugin_version = NTJ_PLUGIN_VERSION;
 		get_obs_outputs(p.streaming, p.recording);
@@ -479,7 +481,7 @@ public:
 			return;
 		for (auto &it : items) {
 			const int64_t f = it->first_usec;
-			if (it->slog_started || f < 0)
+			if (it->slog_started || it->multiview || f < 0)
 				continue;
 			it->slog_started = true;
 			switchlog::File file;
@@ -497,7 +499,7 @@ public:
 	}
 	void log_file_end(Item &it, bool abandon)
 	{
-		if (!slog || it.slog_ended)
+		if (!slog || it.slog_ended || it.multiview)
 			return;
 		if (!it.slog_started)
 			log_started(); // a file that ended right after its first picture
@@ -533,6 +535,7 @@ public:
 	double lag_base_per_s = -1;       // lagged frames per second that OBS had before the recording; -1: not known
 	double main_fps = 60;
 	std::string note; // codec fallback, items over the limit
+	std::string info; // for the status only: nothing is wrong, so the side panel does not warn of it
 	bool sound_lost = false;
 	bool loss_reported = false;       // the one message about lost pictures has been given
 	Clock::time_point t_start = Clock::now();
@@ -571,11 +574,17 @@ public:
 	{
 		hazard_of(child, *(Hazard *)p);
 	}
-	static std::string hazard_note(obs_source_t *src, const std::string &name)
+	static std::string hazard_note(obs_source_t *src, const std::string &name, bool multiview)
 	{
 		Hazard h;
-		hazard_of(src, h);
-		obs_source_enum_active_tree(src, hazard_walk, &h);
+		auto look = [](obs_source_t *s, void *p) {
+			hazard_of(s, *(Hazard *)p);
+			obs_source_enum_active_tree(s, hazard_walk, p);
+		};
+		if (multiview)
+			multiview::each_scene(src, look, &h);
+		else
+			look(src, &h);
 		if (!h.browser && !h.scroll)
 			return "";
 		return "'" + name + "' holds " + (h.browser ? "a browser that shuts down when it is hidden" : "") +
@@ -619,6 +628,30 @@ public:
 			stems.push_back(safe_file_stem(it->name));
 			items.push_back(std::move(it));
 		}
+		// The last one, so that the stream guard ends it before any camera.
+		if (cfg.multiview) {
+			if (items.size() >= kMaxItems) {
+				info = "8 sources are ticked, so the multiview is not recorded.";
+				LOG(LOG_INFO, "%s", info.c_str());
+			} else if (obs_source_t *src = multiview::create()) {
+				auto it = std::make_unique<Item>();
+				it->multiview = true;
+				multiview::draw_every(src, rate.divisor);
+				it->uuid = "multiview";
+				it->src = src;
+				it->name = multiview::kName;
+				stems.push_back(it->name);
+				items.push_back(std::move(it));
+			} else {
+				const std::string m = "The multiview cannot be drawn and is not recorded.";
+				if (items.empty() && cfg.items.empty() && cfg.missing.empty() && !cfg.foreign)
+					return m;
+				LOG(LOG_WARNING, "%s", m.c_str());
+				note += (note.empty() ? "" : " ") + m;
+			}
+			if (cfg.items.empty() && cfg.foreign > 0 && !items.empty())
+				note += (note.empty() ? "" : " ") + std::string("Only the multiview is recorded: the ticked sources belong to another scene collection.");
+		}
 		if (!cfg.missing.empty()) {
 			std::string m = "Not found in this scene collection:";
 			for (size_t i = 0; i < cfg.missing.size(); i++)
@@ -645,13 +678,13 @@ public:
 			it.signal_connected = true;
 			// A scene always takes the canvas path (crop, position and every visible item belong to its picture); only a single
 			// source is read from memory.
-			it.canvas_path = obs_source_is_scene(it.src) || obs_source_is_group(it.src) || !FrameTap::can_tap(it.src);
+			it.canvas_path = it.multiview || obs_source_is_scene(it.src) || obs_source_is_group(it.src) || !FrameTap::can_tap(it.src);
 			Chain ch = encoder_chain(codec, quality, cfg.encoder == "software", !it.canvas_path, encoder_registered);
 			it.chain = ch.specs;
 			if (!ch.note.empty() && note.find(ch.note) == std::string::npos)
 				note += (note.empty() ? "" : " ") + ch.note;
 			if (it.canvas_path) {
-				std::string h = hazard_note(it.src, it.name);
+				std::string h = hazard_note(it.src, it.name, it.multiview);
 				if (!h.empty()) {
 					LOG(LOG_WARNING, "%s", h.c_str());
 					note += (note.empty() ? "" : " ") + h;
@@ -862,6 +895,8 @@ public:
 			obs_source_release(it.view);
 			it.view = nullptr;
 		}
+		if (it.multiview && it.src)
+			multiview::close(it.src); // its scenes, now and not when OBS destroys the source
 		if (it.showing && it.src) {
 			obs_source_dec_showing(it.src);
 			it.showing = false;
@@ -1257,7 +1292,15 @@ public:
 		for (auto &o : items)
 			if (o->loss.losing() && !o->cannot_convert)
 				names += (names.empty() ? "'" : ", '") + o->name + "'";
-		report("PICTURES ARE LOST in the file of " + names + ": the processor is too slow for all the cameras. These files will jerk, and the picture that is missing cannot be brought back. To record fewer: untick some cameras in the NTJ Capture settings, then press Stop now and Start now (a changed tick counts from the next start).", Msg::LostPictures);
+		report("PICTURES ARE LOST in the file of " + names + ": the processor is too slow for all the files. These files will jerk, and the picture that is missing cannot be brought back. To record fewer: " + untick_advice() + " in the NTJ Capture settings, then press Stop now and Start now (a changed tick counts from the next start).", Msg::LostPictures);
+	}
+
+	std::string untick_advice() const
+	{
+		bool multiview = false, others = false;
+		for (const auto &it : items)
+			(it->multiview ? multiview : others) = true;
+		return what_to_untick(multiview, others);
 	}
 
 	void poll_item(Item &it)
@@ -1390,7 +1433,7 @@ public:
 			load = Guard::Load::Heavy == load ? load : Guard::Load::Bad;
 		bool can_half = false;
 		for (auto &it : items)
-			if (it->tap && it->state == ItemState::Recording && !it->stopping)
+			if ((it->tap || it->multiview) && it->state == ItemState::Recording && !it->stopping)
 				can_half = true;
 		switch (guard.update(load, can_half, streaming_now())) {
 		case Guard::Action::Half:
@@ -1399,12 +1442,16 @@ public:
 			for (auto &it : items)
 				if (it->tap)
 					it->tap->set_half_rate(true);
+				else if (it->multiview && it->src) // here it saves the drawing, which is what holds OBS up
+					multiview::draw_every(it->src, 2 * rate.divisor);
 			break;
 		case Guard::Action::Full:
 			LOG(LOG_INFO, "the stream is fine again: full rate");
 			for (auto &it : items)
 				if (it->tap)
 					it->tap->set_half_rate(false);
+				else if (it->multiview && it->src)
+					multiview::draw_every(it->src, rate.divisor);
 			break;
 		case Guard::Action::End:
 			for (size_t i = items.size(); i > 0; i--) {
@@ -1846,8 +1893,10 @@ void stop_and_wait(int timeout_ms)
 	// Do not wait longer: OBS goes on. The objects stay on purpose (their threads still run; a destructor would terminate).
 	std::lock_guard<std::mutex> lk(g_mx);
 	reap_locked();
-	if (g_session || !g_old.empty())
+	if (g_session || !g_old.empty()) {
 		LOG(LOG_WARNING, "the files did not finish in time");
+		multiview::close_all(); // it would go on to hold the scenes of the next collection
+	}
 	if (g_session)
 		g_lost.push_back(g_session.get());
 	for (auto &o : g_old)
@@ -1950,6 +1999,7 @@ Health health()
 		f.name = it->name;
 		f.recording = it->state == ItemState::Recording && !it->stopping;
 		f.canvas = it->canvas_path;
+		f.multiview = it->multiview;
 		f.bytes = it->bytes;
 		f.lost = it->loss.lost();
 		f.slots = it->loss.slots();
@@ -2053,9 +2103,11 @@ std::string status()
 						  : "Recording into " + s.dir + "\nA changed tick counts from the next start (Stop now, then Start now).\n";
 		if (!s.note.empty())
 			t += s.note + "\n";
+		if (!s.info.empty())
+			t += s.info + "\n";
 		for (auto &it : s.items)
 			if (losing_now(*it) && !it->cannot_convert) {
-				t += "PICTURES ARE LOST: the processor is too slow for all these files. Untick some cameras, then Stop now and Start now.\n";
+				t += "PICTURES ARE LOST: the processor is too slow for all these files. In the settings, " + s.untick_advice() + ", then Stop now and Start now.\n";
 				break;
 			}
 		for (auto &it : s.items) {

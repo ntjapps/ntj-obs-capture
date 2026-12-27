@@ -76,6 +76,8 @@ int fake_dock_count(void);
 void fake_dock(int index, char *text, int size);
 int fake_dock_errors(void);
 void fake_exited(void);
+void fake_set_studio(bool on);
+void fake_set_preview(obs_source_t *scene);
 }
 
 // ----------------------------------------------------------------------------------------- checks
@@ -583,6 +585,7 @@ struct Opt {
 	bool debug_lag = false;
 	std::string fail_item;
 	std::string start_with = "record";
+	bool multiview = false; // on by default in the plugin; it has a test of its own
 	int stop_wait = 0; // seconds; measurements on a saturated machine need longer than the default to drain
 	std::string output_id; // another output instead of mp4_output (the abandon test)
 };
@@ -605,6 +608,7 @@ static void configure(const std::vector<Pick> &picks, const Opt &o = Opt())
 	obs_data_set_string(d, "fps", o.fps.c_str());
 	obs_data_set_string(d, "start_with", o.start_with.c_str());
 	obs_data_set_bool(d, "guard", o.guard);
+	obs_data_set_bool(d, "multiview", o.multiview);
 	obs_data_set_bool(d, "debug_lag", o.debug_lag);
 	obs_data_set_string(d, "debug_fail_item", o.fail_item.c_str());
 	obs_data_set_string(d, "debug_output_id", o.output_id.c_str());
@@ -2324,7 +2328,15 @@ static Sample measure_case(const char *label, const std::string &kind, int n, ui
 {
 	std::vector<obs_source_t *> srcs;
 	std::vector<Pick> picks;
-	for (int i = 0; i < n; i++) {
+	const bool multiview = kind == "multiview"; // n scenes with a drawing in each, in one file
+	std::vector<obs_scene_t *> scenes;
+	for (int i = 0; multiview && i < n; i++) {
+		srcs.push_back(make_gfx(("G" + std::to_string(i)).c_str(), w, h, 0xFF0000FF, 0));
+		scenes.push_back(obs_scene_create(("MV scene " + std::to_string(i)).c_str()));
+		obs_scene_add(scenes.back(), srcs.back());
+	}
+	const int files = multiview ? 1 : n;
+	for (int i = 0; !multiview && i < n; i++) {
 		std::string name = (kind == "gfx" ? "G" : "C") + std::to_string(i);
 		obs_source_t *s;
 		if (kind == "gfx")
@@ -2344,10 +2356,11 @@ static Sample measure_case(const char *label, const std::string &kind, int n, ui
 	o.stop_wait = 90;
 	o.limit = limit;
 	o.fps = fps;
+	o.multiview = multiview;
 	configure(picks, o);
 	const size_t mark = log_mark();
 	start_rec();
-	bool ok = wait_recording(n, 20000);
+	bool ok = wait_recording(files, 20000);
 	CHECK(ok, "case '%s': status:\n%s", label, status().c_str());
 	sleep_s(3);
 	Sample u = sample(6);
@@ -2355,10 +2368,14 @@ static Sample measure_case(const char *label, const std::string &kind, int n, ui
 	// on a saturated machine the encoders need a while to catch up with their backlog (stop_wait is 90 s)
 	CHECK(wait_until(idle, 100000), "case '%s': the files did not finish", label);
 	const LossSum l = loss_of("", mark);
-	CHECK(l.files == n, "case '%s': %d of %d files have a figure of their lost pictures", label, l.files, n);
+	CHECK(l.files == files, "case '%s': %d of %d files have a figure of their lost pictures", label, l.files, files);
 	u.lost = l.lost;
 	u.slots = l.slots;
 	print_row(label, u, base_rest);
+	for (obs_scene_t *s : scenes) {
+		obs_source_remove(obs_scene_get_source(s));
+		obs_scene_release(s);
+	}
 	for (auto *s : srcs)
 		obs_source_release(s);
 	configure({});
@@ -2429,6 +2446,7 @@ static int canvas_cpu_main(const char *plugin, const char *data)
 	print_row("OBS alone, nothing recorded", idle_s, idle_s.rest);
 	measure_case("1 drawing source 720p, canvas path", "gfx", 1, 1280, 720, "720", idle_s.rest);
 	measure_case("4 drawing sources 720p, canvas path", "gfx", 4, 1280, 720, "720", idle_s.rest);
+	measure_case("the multiview of 8 scenes, 720p", "multiview", 8, 1280, 720, "720", idle_s.rest);
 	std::printf("%d checks passed, %d failed\n", g_pass, g_fail);
 	std::fflush(stdout);
 	bench::stop_obs();
@@ -3212,6 +3230,265 @@ static int panel_main(const std::string &mode, const char *plugin, const char *d
 	_exit(g_fail ? 1 : 0);
 }
 
+// ------------------------------------------------------------------------------------- the multiview
+
+// OBS's user interface thread is this one: its tasks wait until ui_sleep runs them.
+static std::mutex g_ui_mx;
+static std::vector<std::pair<obs_task_t, void *>> g_ui_tasks;
+static void ui_queue(obs_task_t task, void *param, bool)
+{
+	std::lock_guard<std::mutex> lk(g_ui_mx);
+	g_ui_tasks.push_back({task, param});
+}
+static void ui_sleep(double seconds)
+{
+	const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+	while (std::chrono::steady_clock::now() < end) {
+		std::vector<std::pair<obs_task_t, void *>> now;
+		{
+			std::lock_guard<std::mutex> lk(g_ui_mx);
+			now.swap(g_ui_tasks);
+		}
+		for (auto &t : now)
+			t.first(t.second);
+		sleep_s(0.02);
+	}
+}
+
+struct Rgb {
+	int r = -1, g = -1, b = -1;
+	bool is(int R, int G, int B, int tol = 40) const { return std::abs(r - R) <= tol && std::abs(g - G) <= tol && std::abs(b - B) <= tol; }
+	// a frame is 4 pixels wide and the video has half the colour resolution: the picture next to it shows a little
+	bool red() const { return r > 140 && g < 60 && b < 60; }
+	bool green() const { return g > 140 && r < 60 && b < 60; }
+	bool grey() const { return is(153, 153, 153); }
+	std::string text() const { return std::to_string(r) + "," + std::to_string(g) + "," + std::to_string(b); }
+};
+static Rgb rgb_at(const Info &i, int x, int y)
+{
+	Rgb c;
+	std::sscanf(strv(i, ("rgb_" + std::to_string(x) + "_" + std::to_string(y)).c_str()).c_str(), "%d,%d,%d", &c.r, &c.g, &c.b);
+	return c;
+}
+
+static int multiview_main(const char *plugin, const char *data)
+{
+	step("the multiview: on by default, red around the live scene, green around the selected one");
+	if (!init_env(plugin, data, 1920, 1080, 60, "multiview"))
+		return 1;
+	obs_set_ui_task_handler(ui_queue);
+	for (const char *name : {"obs-transitions", "text-freetype2"}) { // the fade, and the names under the pictures
+		const std::string err = bench::load_plugin((std::string("/usr/lib/x86_64-linux-gnu/obs-plugins/") + name + ".so").c_str(),
+							   (std::string("/usr/share/obs/obs-plugins/") + name).c_str());
+		CHECK(err.empty(), "%s", err.c_str());
+	}
+	fake_menu("NTJ Capture settings");
+	g_settings = fake_properties_source();
+
+	const uint32_t colours[4] = {0xFF800080, 0xFF808000, 0xFFFF0000, 0xFF00FFFF}; // ABGR: purple, teal, blue, yellow
+	obs_source_t *gfx[4];
+	obs_scene_t *scene[4];
+	obs_source_t *src[4];
+	for (int i = 0; i < 4; i++) {
+		gfx[i] = make_gfx(("Drawing " + std::to_string(i + 1)).c_str(), 1920, 1080, colours[i], 0);
+		scene[i] = obs_scene_create(("Scene " + std::to_string(i + 1)).c_str());
+		src[i] = obs_scene_get_source(scene[i]);
+		obs_sceneitem_t *item = obs_scene_add(scene[i], gfx[i]);
+		if (i == 1) { // stands out of its scene at the right: it must be cut off there and not cover the next place
+			vec2 pos = {300.0f, 0.0f};
+			obs_sceneitem_set_pos(item, &pos);
+		}
+	}
+	// the list of the frontend has no fixed order in this stand-in: ask it
+	struct obs_frontend_source_list list = {};
+	obs_frontend_get_scenes(&list);
+	int place[4] = {-1, -1, -1, -1};
+	for (size_t k = 0; k < list.sources.num; k++)
+		for (int i = 0; i < 4; i++)
+			if (list.sources.array[k] == src[i])
+				place[i] = (int)k;
+	obs_frontend_source_list_free(&list);
+
+	obs_source_t *fade = obs_source_create_private("fade_transition", "Fade", nullptr);
+	CHECK(fade != nullptr, "no fade transition in this OBS");
+	obs_transition_set(fade, src[0]);
+	obs_set_output_source(0, fade);
+
+	// nothing at all is set: the plugin's own defaults
+	configure_defaults({});
+	long before = 0;
+	for (int i = 0; i < 4; i++)
+		before += obs_source_showing(src[i]) ? 1 : 0;
+	CHECK(before == 1, "only the live scene is showing before: %ld", before);
+	start_rec();
+	bool all = false;
+	for (int i = 0; i < 100 && !all; i++) {
+		ui_sleep(0.1);
+		all = count_in(status(), "Multiview: recording,") == 1;
+	}
+	CHECK(all, "the multiview is recorded with the default settings:\n%s", status().c_str());
+	CHECK(obs_source_showing(src[3]) && !obs_source_active(src[3]), "a scene in the multiview is showing, never active");
+
+	// 0 to 3 s: scene 1 is live. Then Studio Mode with scene 3 selected. At 6 s a long fade to scene 3: red at its start.
+	const std::string file = newest_session() + "/Multiview.mp4";
+	ui_sleep(3.0);
+	fake_set_studio(true);
+	fake_set_preview(src[2]);
+	fake_fire_event(OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED);
+	ui_sleep(3.0);
+	obs_transition_start(fade, OBS_TRANSITION_MODE_AUTO, 4000, src[2]);
+	fake_set_preview(src[1]);
+	fake_fire_event(OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED);
+	ui_sleep(3.0); // no SCENE_CHANGED yet
+	ui_sleep(2.0);
+	// scene 4 is deleted while it is recorded: it goes, and nothing holds it
+	obs_source_set_name(src[0], "A scene with a very long name that does not fit under its small picture in the multiview");
+	obs_source_remove(src[3]);
+	fake_fire_event(OBS_FRONTEND_EVENT_SCENE_LIST_CHANGED);
+	CHECK(!obs_source_showing(src[3]), "a deleted scene is still held");
+	ui_sleep(3.0);
+	// Studio Mode with "duplicate scene": a private copy is on air. Its scene gets another name meanwhile and stays the red one.
+	obs_scene_t *copy = obs_scene_duplicate(scene[1], "Scene 2", OBS_SCENE_DUP_PRIVATE_REFS);
+	obs_transition_set(fade, obs_scene_get_source(copy));
+	ui_sleep(1.0);
+	obs_source_set_name(src[1], "Another name");
+	ui_sleep(3.0);
+	obs_frontend_get_scenes(&list);
+	int place_copy = -1;
+	for (size_t k = 0; k < list.sources.num; k++)
+		if (list.sources.array[k] == src[1])
+			place_copy = (int)k;
+	obs_frontend_source_list_free(&list);
+	stop_rec();
+	CHECK(wait_until([] { return idle(); }, 8000));
+	obs_transition_set(fade, src[2]);
+	obs_scene_release(copy);
+	CHECK(!obs_source_showing(src[1]) && obs_source_showing(src[2]), "after the stop only the live scene is showing");
+	CHECK(canvases_alive() == 0);
+
+	// 1280x720: places of 320x180 from y 360. The frame is 4 pixels, so points of 4x4 pixels sit in the corner of a place.
+	auto corner = [&](int i) { return std::make_pair(place[i] % 4 * 320 + 2, 360 + place[i] / 4 * 180 + 2); };
+	auto middle = [&](int i) { return std::make_pair(place[i] % 4 * 320 + 160, 360 + place[i] / 4 * 180 + 90); };
+	std::string points = "--points '";
+	for (int i = 0; i < 4; i++)
+		for (auto p : {corner(i), middle(i)})
+			points += std::to_string(p.first) + "," + std::to_string(p.second) + ";";
+	points += "320,250;960,250;1278,718' --at ";
+	auto look = [&](double at) { return verify(file, points + std::to_string(at)); };
+	auto box = [&](const Info &i, int k) { return rgb_at(i, corner(k).first, corner(k).second); };
+	auto pic = [&](const Info &i, int k) { return rgb_at(i, middle(k).first, middle(k).second); };
+
+	Info i = look(1.5);
+	CHECK(num(i, "width") == 1280 && num(i, "height") == 720, "size %s x %s", strv(i, "width").c_str(), strv(i, "height").c_str());
+	CHECK(num(i, "audio_tracks") == 1);
+	CHECK(box(i, 0).red() && box(i, 1).grey() && box(i, 2).grey() && box(i, 3).grey(), "boxes: %s | %s | %s | %s", box(i, 0).text().c_str(),
+	      box(i, 1).text().c_str(), box(i, 2).text().c_str(), box(i, 3).text().c_str());
+	CHECK(pic(i, 0).is(128, 0, 128) && pic(i, 1).is(0, 128, 128) && pic(i, 2).is(0, 0, 255) && pic(i, 3).is(255, 255, 0), "pictures: %s | %s | %s | %s",
+	      pic(i, 0).text().c_str(), pic(i, 1).text().c_str(), pic(i, 2).text().c_str(), pic(i, 3).text().c_str());
+	CHECK(rgb_at(i, 960, 250).is(128, 0, 128), "program: %s", rgb_at(i, 960, 250).text().c_str());
+	CHECK(rgb_at(i, 1278, 718).grey(), "an empty place: %s", rgb_at(i, 1278, 718).text().c_str());
+
+	i = look(4.7);
+	CHECK(box(i, 0).red() && box(i, 2).green() && box(i, 1).grey(), "Studio Mode: %s | %s | %s", box(i, 0).text().c_str(), box(i, 2).text().c_str(),
+	      box(i, 1).text().c_str());
+	CHECK(rgb_at(i, 320, 250).is(0, 0, 255) && rgb_at(i, 960, 250).is(128, 0, 128), "preview %s, program %s", rgb_at(i, 320, 250).text().c_str(),
+	      rgb_at(i, 960, 250).text().c_str());
+
+	i = look(7.7); // in the fade
+	CHECK(box(i, 2).red() && box(i, 1).green() && box(i, 0).grey(), "in the fade: %s | %s | %s", box(i, 2).text().c_str(), box(i, 1).text().c_str(),
+	      box(i, 0).text().c_str());
+
+	i = look(13.0);
+	CHECK(pic(i, 3).is(0, 0, 0) || !pic(i, 3).is(255, 255, 0), "the deleted scene is still in the picture: %s", pic(i, 3).text().c_str());
+	CHECK(rgb_at(i, 960, 250).is(0, 0, 255), "program after the fade: %s", rgb_at(i, 960, 250).text().c_str());
+
+	{
+		const int x = place_copy * 320 + 2;
+		const double end = num(i, "video_duration");
+		const Rgb c = rgb_at(verify(file, "--points '" + std::to_string(x) + ",362' --at " + std::to_string(end - 1.0)), x, 362);
+		CHECK(end > 16 && place_copy >= 0 && c.red(), "a renamed scene whose copy is on air: %s (place %d, %.1f s)", c.text().c_str(), place_copy, end);
+	}
+
+	// unticked: no file, and nothing holds a scene
+	configure({});
+	start_rec();
+	ui_sleep(0.5);
+	CHECK(idle() && !obs_source_showing(src[1]));
+	stop_rec();
+
+	// eight cameras: the multiview gives way
+	std::vector<Pick> eight;
+	std::vector<obs_source_t *> cams;
+	for (int k = 0; k < 8; k++) {
+		cams.push_back(make_cam(("Cam " + std::to_string(k)).c_str(), 320, 180, 30, (uint32_t)k + 1));
+		eight.push_back({cams.back(), false});
+	}
+	Opt on;
+	on.multiview = true;
+	configure(eight, on);
+	sleep_s(1.1); // another folder name
+	start_rec();
+	CHECK(wait_recording(8), "status:\n%s", status().c_str());
+	CHECK(count_in(status(), "Multiview: ") == 0 && status().find("the multiview is not recorded") != std::string::npos, "status:\n%s", status().c_str());
+	stop_rec();
+	CHECK(wait_until([] { return idle(); }, 8000));
+
+	// ticks that belong to another scene collection: the owner hears that only the multiview is recorded
+	{
+		obs_source_t *other = make_cam("Other collection", 320, 180, 30, 1);
+		configure({{other, false}}, on);
+		fake_set_collection("Another collection");
+		obs_source_update(g_settings, nullptr);
+		obs_source_remove(other);
+		obs_source_release(other);
+		ui_sleep(0.5);
+		fake_set_collection("Test collection");
+		sleep_s(1.1);
+		for (int round = 0; round < 2; round++) {
+			const size_t mark = log_mark();
+			start_rec();
+			CHECK(wait_recording(1), "status:\n%s", status().c_str());
+			CHECK(status().find("Only the multiview is recorded") != std::string::npos, "status:\n%s", status().c_str());
+			CHECK(log_count("box: Only the multiview is recorded", mark) == (round ? 0 : 1), "a box for the first start only");
+			stop_rec();
+			CHECK(wait_until([] { return idle(); }, 8000));
+			sleep_s(1.1);
+		}
+	}
+
+	// a camera and the multiview, and the scene collection goes while both record
+	configure({eight[0]}, on);
+	sleep_s(1.1);
+	start_rec();
+	CHECK(wait_recording(2), "status:\n%s", status().c_str());
+	fake_fire_event(OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP);
+	CHECK(!obs_source_showing(src[1]), "a scene is held after the collection has gone");
+	configure({});
+	stop_rec();
+	CHECK(wait_until([] { return idle(); }, 8000));
+
+	for (obs_source_t *c : cams)
+		obs_source_release(c);
+	fake_set_preview(nullptr);
+	obs_set_output_source(0, nullptr);
+	obs_transition_clear(fade);
+	obs_source_release(fade);
+	for (int k = 0; k < 4; k++) {
+		obs_source_remove(src[k]);
+		obs_scene_release(scene[k]);
+		obs_source_release(gfx[k]);
+	}
+	CHECK(wait_until([] { return g_gfx_alive == 0; }, 3000), "sources that are still held: %d", g_gfx_alive.load());
+	ui_sleep(0.2);
+	obs_set_ui_task_handler(nullptr);
+	fake_reset();
+	bench::stop_obs();
+	CHECK(bnum_allocs() == 0, "leaked allocations: %ld", bnum_allocs());
+	std::printf("%d checks passed, %d failed\n", g_pass, g_fail);
+	std::fflush(stdout);
+	_exit(g_fail ? 1 : 0);
+}
+
 // ------------------------------------------------------------------------------------- main
 
 static void on_crash(int sig)
@@ -3234,8 +3511,9 @@ int main(int argc, char **argv)
 	bool loss = argc > 1 && std::strcmp(argv[1], "--loss") == 0;
 	bool table = argc > 1 && std::strcmp(argv[1], "--cpu") == 0; // only the CPU table, to repeat it on a quiet machine
 	const std::string first = argc > 1 ? argv[1] : "";
+	const bool multiview = first == "--multiview";
 	bool panel = first == "--panel" || first == "--panel-bad" || first == "--panel-used";
-	int a = child || canvas_cpu || abandon || loss || table || panel ? 2 : 1;
+	int a = child || canvas_cpu || abandon || loss || table || panel || multiview ? 2 : 1;
 	if (argc < a + 4) {
 		std::printf("usage: headless_test <plugin.so> <plugin data dir> <work dir> <verify_media.py>\n");
 		return 2;
@@ -3252,6 +3530,8 @@ int main(int argc, char **argv)
 		return abandon_main(plugin, data);
 	if (loss)
 		return loss_main(plugin, data);
+	if (multiview)
+		return multiview_main(plugin, data);
 	if (panel)
 		return panel_main(first, plugin, data);
 

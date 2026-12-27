@@ -14,6 +14,7 @@
 
 #include "dock/dock_host.hpp"
 #include "logic.hpp"
+#include "multiview.hpp"
 #include "safe_file.hpp"
 #include "session.hpp"
 #include "switch_log_obs.hpp"
@@ -54,6 +55,7 @@ bool g_want = false;
 // starts again when the new collection is there, whichever way it was started.
 bool g_resume = false;
 std::set<std::string> g_told_missing; // a box for a missing source only once
+std::set<std::string> g_told_foreign; // scene collections for which it was told that only the multiview is recorded
 DiskTime g_disk_time;                 // the side panel's estimate; OBS's window thread only
 
 std::string current_collection()
@@ -226,6 +228,7 @@ Config read_config()
 		c.fps = 30;
 	c.guard = obs_data_get_bool(d, "guard");
 	c.switch_log = obs_data_get_bool(d, "switch_log");
+	c.multiview = obs_data_get_bool(d, "multiview");
 	c.debug_lag = obs_data_get_bool(d, "debug_lag");
 	if (obs_data_get_int(d, "debug_stop_wait_s") > 0)
 		c.stop_wait_s = (int)obs_data_get_int(d, "debug_stop_wait_s");
@@ -302,7 +305,7 @@ Config read_config()
 }
 
 // by_hand: the owner asked (menu, hotkey, button). `restart`: a recording that was running goes on in a new scene
-// collection. A start that comes from OBS's recording or stream, with nothing ticked at all (in no collection), is only
+// collection. A start that comes from OBS's recording or stream, with nothing ticked at all (in no collection) and no multiview, is only
 // logged and shown in the status: a box for every recording of a PC that has no ticks yet is a nuisance. Any tick that
 // exists (also one of another collection) and any restart gets a message when nothing is recorded: the owner must not
 // believe that the files are written. These messages are never held while OBS streams (session::notify with
@@ -319,8 +322,19 @@ void do_start(bool by_hand, bool restart = false)
 			err = "The camera files could not go on in the new scene collection: " + err;
 		session::set_message(err);
 		LOG(LOG_WARNING, "not started: %s", err.c_str()); // here only, so that it is in the log once
-		if (by_hand || restart || !c.items.empty() || !c.missing.empty() || c.foreign > 0)
+		if (by_hand || restart || !c.items.empty() || !c.missing.empty() || c.foreign > 0 || c.multiview)
 			session::notify(err, true, true);
+	} else if (c.items.empty() && (c.foreign > 0 || (restart && !c.missing.empty()))) {
+		// Cameras are ticked, but none is here: the file of the multiview must not make the owner believe that they are recorded.
+		// A restart always tells it, a start once for each scene collection; the status and the side panel say it each time.
+		const std::string text = std::string(restart ? "The camera files could not go on in the new scene collection. " : "") +
+					 "Only the multiview is recorded: " +
+					 (c.foreign > 0 ? "the sources ticked in the NTJ Capture settings belong to another scene collection (OBS gives every source a new id when a collection is copied). Open the NTJ Capture settings and tick the cameras here."
+							: "none of the ticked sources is in this scene collection.");
+		if (g_told_foreign.insert(current_collection()).second || restart)
+			session::notify(text, true);
+		else
+			LOG(LOG_WARNING, "%s", text.c_str());
 	}
 	std::vector<std::string> fresh;
 	for (const std::string &n : c.missing)
@@ -423,6 +437,7 @@ void source_defaults(obs_data_t *d)
 	obs_data_set_default_string(d, "start_with", "record");
 	obs_data_set_default_bool(d, "guard", true);
 	obs_data_set_default_bool(d, "switch_log", true);
+	obs_data_set_default_bool(d, "multiview", true);
 }
 
 obs_properties_t *source_properties(void *data)
@@ -443,6 +458,8 @@ obs_properties_t *source_properties(void *data)
 	add_list(p, "fps", "Frame rate", {{"30 (default, cheapest)", "30"}, {"60 (costs more)", "60"}});
 	obs_properties_add_bool(p, "guard", "Put the stream first (end the last file if the stream lags)");
 	obs_properties_add_bool(p, "switch_log", "Write a switching log (which camera was live or selected, and when)");
+
+	obs_properties_add_bool(p, "multiview", "Record the multiview (all scenes in one picture: live in a red box, selected in a green box)");
 
 	std::vector<Candidate> list;
 	obs_enum_scenes(collect_scene, &list);
@@ -617,6 +634,13 @@ void on_event(enum obs_frontend_event event, void *)
 		if (session::active())
 			LOG(LOG_INFO, "the profile is another one now; the files that record go on");
 		load_profile();
+		break;
+	case OBS_FRONTEND_EVENT_SCENE_CHANGED:
+	case OBS_FRONTEND_EVENT_SCENE_LIST_CHANGED:
+	case OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED:
+	case OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED:
+	case OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED:
+		multiview::refresh();
 		break;
 	default:
 		break;

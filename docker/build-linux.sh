@@ -59,6 +59,11 @@ mkdir "$work/e2e"
 timeout 290 xvfb-run -a -s "-screen 0 1280x720x24" "$work/build/switch_log_e2e_test" "$plugin" "$data" "$work/e2e" \
   /usr/lib/x86_64-linux-gnu/obs-plugins /usr/share/obs/obs-plugins /src/tools/switch_labels.py
 
+echo "== the multiview: the boxes around the live and the selected scene, read from the recorded file"
+mkdir "$work/multiview"
+timeout 300 xvfb-run -a -s "-screen 0 1280x720x24" \
+  "$work/build/headless_test" --multiview "$plugin" "$data" "$work/multiview" /src/tests/verify_media.py
+
 echo "== headless test: the plugin with a stand-in for the side panel"
 for mode in --panel --panel-bad --panel-used; do
   mkdir "$work/run$mode"

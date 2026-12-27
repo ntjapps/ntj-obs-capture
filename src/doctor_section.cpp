@@ -230,12 +230,17 @@ Section build_doctor_section(const DoctorInput &in)
 			ever_names.push_back(f.name);
 		}
 	}
-	if (files.empty()) {
-		s.state = in.not_found || in.foreign ? "Nothing is ticked for this scene collection." : "Nothing is ticked in the NTJ Capture settings.";
-	} else if (in.recording && recording > 0) {
+	const bool multiview = std::any_of(files.begin(), files.end(), [](const DoctorFile &f) { return f.multiview; });
+	const size_t ticked = files.size() - (multiview ? 1 : 0);
+	const std::string fewer = std::string(" In the NTJ Capture settings, ") + what_to_untick(multiview, ticked > 0) + ".";
+	if (in.recording && recording > 0) {
 		s.state = "Recording " + plural(recording, "file", "files") + (losing ? "; PICTURES ARE LOST in " + std::to_string(losing) : "") + ".";
+	} else if (!ticked) {
+		s.state = in.not_found || in.foreign ? "Nothing is ticked for this scene collection." : "Nothing is ticked in the NTJ Capture settings.";
+		if (multiview)
+			s.state += " Only the multiview would be recorded.";
 	} else {
-		s.state = plural(files.size(), "item is", "items are") + " ticked; not recording now.";
+		s.state = plural(ticked, "item is", "items are") + " ticked" + (multiview ? ", and the multiview" : "") + "; not recording now.";
 	}
 
 	// Nothing goes through the network: the files are written to disk.
@@ -250,14 +255,14 @@ Section build_doctor_section(const DoctorInput &in)
 	// notes
 	if (losing > 0)
 		s.notes.push_back({Level::Warning, "PICTURES ARE LOST in the file of " + join_names(losing_names) +
-							   ": the processor is too slow for all the cameras, and the files jerk. Record fewer cameras."});
+							   ": the processor is too slow for all the files, and they jerk." + fewer});
 	else if (ever > 0)
 		s.notes.push_back({Level::Warning, "Pictures were lost earlier in the file of " + join_names(ever_names) +
-							   ": the processor was too slow. Record fewer cameras."});
+							   ": the processor was too slow." + fewer});
 	if (in.not_found > 0)
 		s.notes.push_back({Level::Advice, plural(in.not_found, "ticked item is", "ticked items are") +
 							  " not in this scene collection, so not recorded. Tick the sources again in the NTJ Capture settings."});
-	else if (files.empty() && in.foreign > 0)
+	else if (!ticked && in.foreign > 0)
 		s.notes.push_back({Level::Advice, plural(in.foreign, "tick belongs", "ticks belong") +
 							  " to another scene collection and does not apply here. Tick the cameras for this scene collection in the NTJ Capture settings."});
 	if (!over.empty())

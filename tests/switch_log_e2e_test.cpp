@@ -540,6 +540,7 @@ void configure(const std::vector<obs_source_t *> &picks, bool switch_log)
 	obs_data_set_string(d, "start_with", "record");
 	obs_data_set_bool(d, "guard", false); // the renderer is software OpenGL
 	obs_data_set_bool(d, "switch_log", switch_log);
+	obs_data_set_bool(d, "multiview", false); // on by default; it has a test of its own
 	for (obs_source_t *s : picks) {
 		obs_data_set_bool(d, (std::string("v_") + obs_source_get_uuid(s)).c_str(), true);
 		obs_data_set_bool(d, (std::string("s_") + obs_source_get_uuid(s)).c_str(), false);

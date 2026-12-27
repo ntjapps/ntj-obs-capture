@@ -17,6 +17,7 @@ struct DoctorFile {
 	std::string name;
 	bool canvas = false;            // a scene or a source that is drawn (canvas path); else a camera (direct path)
 	uint32_t src_w = 0, src_h = 0;  // the size of the source now; 0: not known (a camera that sends nothing yet)
+	bool multiview = false;         // the plugin's own multiview, which is not ticked in the list of sources
 	bool sound = false;             // own sound (track 2)
 	// From the running session, matched by name; all 0 when nothing is recorded.
 	bool recording = false;

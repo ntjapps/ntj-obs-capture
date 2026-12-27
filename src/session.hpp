@@ -22,6 +22,7 @@ struct Config {
 	uint32_t limit = 720;          // short side; 0 = the size of the source
 	uint32_t fps = 30;             // 30 | 60
 	bool guard = true;
+	bool multiview = true;         // one more file: the multiview (src/multiview.hpp)
 	bool switch_log = true;        // write switch-log.jsonl and switch-segments.csv next to the files
 	int stop_wait_s = 5;           // how long a file may take to finish before it is ended by force
 	bool debug_lag = false;        // tests: pretend that the main output lags
@@ -37,6 +38,7 @@ struct FileHealth {
 	std::string name;
 	bool recording = false;
 	bool canvas = false;
+	bool multiview = false; // the plugin's own multiview, not a scene that has this name
 	uint64_t bytes = 0;
 	uint64_t lost = 0, slots = 0; // pictures the encoder had no room for, and pictures due, since the file started
 	bool losing = false;          // losing pictures now
