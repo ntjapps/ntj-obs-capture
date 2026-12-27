@@ -166,6 +166,12 @@ private:
 	bool losing_ = false, ever_ = false;
 };
 
+// The multiview gives way when the files lose pictures, also when nothing streams: it is on by default, and a PC without a
+// graphics card can be too slow to draw it beside the others. First it is redrawn half as often; when another file still loses
+// pictures, it is ended. It takes some seconds, so that a short stutter does not cost the rest of the multiview.
+Guard::Params give_way_params();
+Guard::Load loss_load(double percent); // what a second is like in which this share of a file's pictures was lost
+
 // Pictures of a canvas file for which OBS drew nothing new, because its thread lagged. Told at every draw of the canvas with OBS's
 // frame counter, which moves on by more than one after a lag. Not the lagged frames themselves: a file of 30 pictures from an OBS
 // at 60 takes every second frame, so OBS can lag every second frame and the file still has all its pictures.

@@ -3345,7 +3345,8 @@ static int multiview_main(const char *plugin, const char *data)
 	obs_source_set_name(src[0], "A scene with a very long name that does not fit under its small picture in the multiview");
 	obs_source_remove(src[3]);
 	fake_fire_event(OBS_FRONTEND_EVENT_SCENE_LIST_CHANGED);
-	CHECK(!obs_source_showing(src[3]), "a deleted scene is still held");
+	// OBS's drawing thread can be in the middle of the picture before, which still has the scene
+	CHECK(wait_until([&] { return !obs_source_showing(src[3]); }, 3000), "a deleted scene is still held");
 	ui_sleep(3.0);
 	// Studio Mode with "duplicate scene": a private copy is on air. Its scene gets another name meanwhile and stays the red one.
 	obs_scene_t *copy = obs_scene_duplicate(scene[1], "Scene 2", OBS_SCENE_DUP_PRIVATE_REFS);
@@ -3455,6 +3456,43 @@ static int multiview_main(const char *plugin, const char *data)
 			sleep_s(1.1);
 		}
 	}
+
+	// The PC is too slow to draw the scenes (each drawing takes 60 ms here, and nothing is live, so that OBS itself has nothing to
+	// draw). Alone, the multiview goes on. Beside a camera it is redrawn half as often and then ended, and the camera goes on.
+	obs_set_output_source(0, nullptr);
+	for (const bool beside : {false, true}) {
+		configure(beside ? std::vector<Pick>{eight[0]} : std::vector<Pick>{}, on);
+		sleep_s(1.1);
+		const size_t mark = log_mark();
+		start_rec();
+		CHECK(wait_recording(beside ? 2 : 1), "status:\n%s", status().c_str());
+		ui_sleep(2.0);
+		CHECK(!log_has("multiview was ended", mark), "ended before the PC was slow");
+		g_gfx_render_ms = 60;
+		if (beside)
+			CHECK(wait_until([&] { return log_has("The file of the multiview was ended", mark); }, 30000), "status:\n%s", status().c_str());
+		else
+			ui_sleep(12.0);
+		CHECK(log_has("the multiview is redrawn half as often", mark));
+		if (!beside)
+			CHECK(!log_has("multiview was ended", mark) && count_in(status(), "Multiview: recording,") == 1, "alone it goes on:\n%s", status().c_str());
+		ui_sleep(beside ? 18.0 : 0.1); // the scenes are still as slow, and nobody draws them now
+		const std::string st = status();
+		if (beside) {
+			CHECK(count_in(st, "Multiview: ended, ") == 1 && count_in(st, "KB: the PC was too slow for all the files") == 1, "status:\n%s", st.c_str());
+			CHECK(count_in(st, "Cam 0: recording,") == 1 && count_in(st, "PICTURES ARE LOST") == 0, "the camera goes on and loses nothing now:\n%s", st.c_str());
+			CHECK(log_count("box: The file of the multiview was ended", mark) == 1 && log_count("box: PICTURES ARE LOST", mark) == 0, "one box, and only this one");
+			CHECK(!obs_source_showing(src[0]), "a scene is still held");
+		}
+		g_gfx_render_ms = 0;
+		stop_rec();
+		CHECK(wait_until([] { return idle(); }, 20000), "status:\n%s", status().c_str());
+		if (beside) {
+			const Info mv = verify(newest_session() + "/Multiview.mp4");
+			CHECK(num(mv, "width") == 1280 && num(mv, "video_duration") > 1.5, "the part of the multiview until then can be played: %.1f s", num(mv, "video_duration"));
+		}
+	}
+	obs_set_output_source(0, fade);
 
 	// a camera and the multiview, and the scene collection goes while both record
 	configure({eight[0]}, on);

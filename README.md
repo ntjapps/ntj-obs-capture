@@ -356,6 +356,7 @@ The scene names and the safe areas follow OBS's settings too ("Show scene names"
 - Size, frame rate, quality and encoder are those of [All settings](#all-settings), so 1280x720 at 30 by default. With 8 scenes, each small picture is then 320x180, with its box. "At most 1080p" makes them easier to see, and costs more.
 - It has OBS's main sound on track 1, and no track 2.
 - It is not in the switching log, because it is never live itself.
+- **It makes room for the other files.** If the files lose pictures because the PC is too slow, the multiview is first redrawn half as often. If another file still loses pictures after some seconds, the multiview is ended and the others go on. A message tells you. `Multiview.mp4` then holds the time until there. When the multiview records alone, it is not ended for this.
 - **It is the last of at most 8 files.** With 8 sources ticked it is not recorded. The status in the settings says so: "8 sources are ticked, so the multiview is not recorded." Nothing is wrong then, so the side panel gives no warning.
 
 ### What it changes in OBS
@@ -705,6 +706,7 @@ First read the status: Tools, "NTJ Capture settings", "Refresh this text". For m
 | "PICTURES ARE LOST in the file of '...': the processor is too slow for all the files. ..." | Record fewer files, the multiview first, see [What it means](#what-pictures-are-lost-means). |
 | "PICTURES ARE LOST in the file of '...': OBS cannot convert the pictures of this camera, ..." | Choose another video format or size in the properties of the camera, then "Stop now" and "Start now". |
 | "PICTURES WERE LOST (the processor was too slow):" | The list at the end, with the share for each file. The same advice. |
+| "The file of the multiview was ended: the processor is too slow for all the files, ..." | The other files go on; they lost some pictures in the seconds before. Untick "Record the multiview" on this PC. |
 | "The stream lags. The file of '...' was ended to protect the stream." | The PC cannot carry the stream and all files. If it was the multiview, untick it. If not, record fewer cameras. |
 | "The stream still lags although files were ended. The other files go on: ..." | The files are not the cause. Look at the stream settings and at other programs. |
 | "Recording stopped: less than 2 GB of disk space is left (...)." | Make room. The files up to here are finished normally. |
@@ -759,6 +761,7 @@ The status shows the encoder in brackets: `obs_x264` is the processor, `obs_qsv1
 | The multiview has no green box | OBS is not in Studio Mode, or the selected scene is the live one, or it is not among the scenes in the picture. |
 | A scene is missing in the multiview | "Show in Multiview" is unticked for it, or there are more scenes than places. Choose a layout with more scenes in OBS's settings. |
 | The multiview has no names | "Show scene names" is off in OBS's settings, or this OBS has no text plugin. |
+| `Multiview.mp4` is shorter than the other files | The PC was too slow for all files, or the stream lagged, and the multiview was ended first. See [What the multiview costs](#what-the-multiview-costs). |
 | The multiview jerks | The PC is too slow to draw it, or the stream lagged and the plugin halved its rate. See [What the multiview costs](#what-the-multiview-costs). |
 | The crop or colour of a camera is not in its file | This is normal: the raw picture is recorded. Tick the scene instead if you need them; that costs much more. |
 | A phone's picture is small, with black bars | The phone was turned while recording. Turn it before you start. |
@@ -1037,7 +1040,7 @@ And by part:
 | Cameras | Test cameras made by the test: many formats, sizes, rates and delays, 8 at once | Real cameras, the phone source of ntj-obs-mcam |
 | Disk | A folder that cannot be written, files that never finish (a stand-in for the output); on Linux the settings and the switching table on a small file system that is full | Camera files on a disk that is really full, a disk that hangs, a full disk on Windows, eight items on a slow disk |
 | Length | Short recordings | Hours |
-| Multiview | Linux, real libobs with software OpenGL and a stand-in for OBS's window (`headless_test --multiview`, all 39 checks passed): 4 scenes with one drawing in each, and one test camera beside it. The trial in the real OBS now expects it as a second file in the side panel; no result of that is noted here yet. | A graphics card, Windows, macOS, a real camera, scenes with web pages, hours. No test looks at the names and the safe areas in the picture, at the other layouts in a recorded file, or at the half rate of the multiview when the stream lags. |
+| Multiview | Linux, real libobs with software OpenGL and a stand-in for OBS's window (`headless_test --multiview`, all 54 checks passed): 4 scenes with one drawing in each, and one test camera beside it. The trial in the real OBS now expects it as a second file in the side panel; no result of that is noted here yet. | A graphics card, Windows, macOS, a real camera, scenes with web pages, hours. No test looks at the names and the safe areas in the picture, at the other layouts in a recorded file, or at the half rate of the multiview when the stream lags. |
 | Switching log | Linux, real libobs, test cameras | OBS on Windows, a real camera, hours |
 | NTJ Doctor section | Unit tests, and in a real libobs | The window in OBS on Windows |
 

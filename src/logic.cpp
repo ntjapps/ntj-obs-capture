@@ -428,6 +428,20 @@ uint32_t parse_limit(const std::string &text)
 	return (uint32_t)v;
 }
 
+Guard::Params give_way_params()
+{
+	Guard::Params p;
+	p.heavy_seconds_to_end = 3;
+	return p;
+}
+
+Guard::Load loss_load(double percent)
+{
+	if (percent < LossWatch::kLossyPercent)
+		return Guard::Load::Ok;
+	return percent >= Guard::Params().heavy_percent ? Guard::Load::Heavy : Guard::Load::Bad;
+}
+
 bool LossWatch::update(uint64_t lost_delta, uint64_t slots_delta)
 {
 	lost_ += lost_delta;

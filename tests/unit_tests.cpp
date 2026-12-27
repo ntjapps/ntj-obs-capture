@@ -494,6 +494,26 @@ static void guard()
 		CHECK(ends >= 5);
 		CHECK_EQ(gave_up, 0);
 	}
+	{
+		// the multiview gives way for lost pictures: half the redrawing first, then its end, but only for another file
+		CHECK(loss_load(0) == L::Ok && loss_load(4.9) == L::Ok && loss_load(5) == L::Bad && loss_load(19.9) == L::Bad && loss_load(20) == L::Heavy);
+		auto second_of_end = [](double percent, bool others_lose) {
+			Guard g(give_way_params());
+			for (int i = 1; i <= 60; i++)
+				if (g.update(loss_load(percent), true, others_lose) == A::End)
+					return i;
+			return 0;
+		};
+		CHECK_EQ(second_of_end(60, true), 4);
+		CHECK_EQ(second_of_end(10, true), 7);
+		CHECK_EQ(second_of_end(4, true), 0);
+		CHECK_EQ(second_of_end(60, false), 0); // alone, or only the multiview itself loses pictures
+		Guard g(give_way_params()); // three bad seconds at the start of a recording end nothing
+		for (int i = 0; i < 3; i++)
+			CHECK(g.update(L::Heavy, true, true) != A::End);
+		for (int i = 0; i < 20; i++)
+			CHECK(g.update(L::Ok, true, false) != A::End);
+	}
 }
 
 

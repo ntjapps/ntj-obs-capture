@@ -372,6 +372,7 @@ struct Item {
 	bool waiting_reported = false;
 	bool silent = false, silent_boxed = false; // the camera sends no pictures
 	std::string silent_since;
+	double lost_now = 0;               // percent of the pictures lost in the last second (session thread)
 	LossWatch loss;                    // pictures the encoder had no room for (session thread writes, under Session::mx)
 	LossMeter meter;                   // what each second of the file lost (session thread)
 	bool meter_settled = false;        // the meter counts from the first picture of the file (start_meter, check_loss)
@@ -538,6 +539,9 @@ public:
 	std::string info; // for the status only: nothing is wrong, so the side panel does not warn of it
 	bool sound_lost = false;
 	bool loss_reported = false;       // the one message about lost pictures has been given
+	bool loss_waits = false;          // that message is due at `loss_at`, if a file still loses pictures then
+	Clock::time_point loss_at;
+	Guard give_way{give_way_params()}; // the multiview makes room for the other files
 	Clock::time_point t_start = Clock::now();
 	std::vector<std::pair<std::string, bool>> pending; // texts of files that were lost, shown together; held on air or not
 	Clock::time_point pending_since;
@@ -1245,6 +1249,7 @@ public:
 	// once more when it stops (`last`: only counted, the end message and the log name it).
 	void check_loss(Item &it, bool last = false)
 	{
+		it.lost_now = 0;
 		if (it.state != ItemState::Recording || it.stopping || it.released)
 			return;
 		LossMeter::Second sec;
@@ -1270,6 +1275,8 @@ public:
 		}
 		if (!sec.valid)
 			return;
+		if (!cannot_convert && sec.due >= LossWatch::kMinSlots)
+			it.lost_now = 100.0 * (double)sec.lost / (double)sec.due;
 		bool now_losing;
 		{
 			std::lock_guard<std::mutex> lk(mx);
@@ -1285,13 +1292,85 @@ public:
 			report("PICTURES ARE LOST in the file of '" + it.name + "': " + loss_cause(true) + ", so its file repeats an old picture. Choose another video format (for example NV12 or YUY2) or another size in the properties of the camera, then press Stop now and Start now in the NTJ Capture settings.", Msg::LostPictures);
 			return;
 		}
-		if (loss_reported)
+		if (loss_reported || loss_waits)
 			return; // one message for the whole recording; the status names every file
-		loss_reported = true;
+		loss_waits = true;
+		loss_at = Clock::now() + std::chrono::seconds(multiview_can_go() ? 8 : 0); // giving way can be the cure
+	}
+
+	static bool records(const Item &it) { return it.state == ItemState::Recording && !it.stopping; }
+
+	// The multiview records, and another file does too.
+	bool multiview_can_go() const
+	{
+		bool multiview = false, others = false;
+		for (const auto &it : items)
+			if (records(*it))
+				(it->multiview ? multiview : others) = true;
+		return multiview && others;
+	}
+
+	void redraw_multiview(Item &it)
+	{
+		if (it.multiview && it.src)
+			multiview::draw_every(it.src, rate.divisor * (guard.half() ? 2 : 1) * (give_way.half() ? 2 : 1));
+	}
+
+	// Once a second, after check_loss of every file.
+	void give_way_step()
+	{
+		Item *mv = nullptr;
+		double worst = 0;
+		bool others_lose = false;
+		std::string names;
+		for (auto &it : items) {
+			if (!records(*it))
+				continue;
+			if (it->multiview)
+				mv = it.get();
+			worst = std::max(worst, it->lost_now);
+			if (!it->multiview && it->lost_now >= LossWatch::kLossyPercent) {
+				others_lose = true;
+				names += (names.empty() ? "'" : ", '") + it->name + "'";
+			}
+		}
+		if (!mv)
+			return;
+		switch (give_way.update(loss_load(worst), true, others_lose)) {
+		case Guard::Action::Half:
+			LOG(LOG_WARNING, "pictures are lost: the multiview is redrawn half as often");
+			redraw_multiview(*mv);
+			break;
+		case Guard::Action::Full:
+			LOG(LOG_INFO, "no pictures are lost now: the multiview is redrawn at its full rate");
+			redraw_multiview(*mv);
+			break;
+		case Guard::Action::End:
+			begin_stop(*mv, "the PC was too slow for all the files");
+			notify_user("The file of the multiview was ended: the processor is too slow for all the files, and pictures were lost in the file of " + names +
+					    ". The other files go on. If this comes again, untick 'Record the multiview' in the NTJ Capture settings.",
+				    hold_on_air(Msg::LostPictures));
+			// If it does not help, the owner is told that too. "Losing" takes about 10 good seconds to clear.
+			loss_waits = !loss_reported;
+			loss_at = Clock::now() + std::chrono::seconds(15);
+			break;
+		default:
+			break;
+		}
+	}
+
+	void report_loss()
+	{
+		if (!loss_waits || Clock::now() < loss_at)
+			return;
+		loss_waits = false;
 		std::string names;
 		for (auto &o : items)
-			if (o->loss.losing() && !o->cannot_convert)
+			if (o->loss.losing() && !o->cannot_convert && records(*o))
 				names += (names.empty() ? "'" : ", '") + o->name + "'";
+		if (names.empty())
+			return;
+		loss_reported = true;
 		report("PICTURES ARE LOST in the file of " + names + ": the processor is too slow for all the files. These files will jerk, and the picture that is missing cannot be brought back. To record fewer: " + untick_advice() + " in the NTJ Capture settings, then press Stop now and Start now (a changed tick counts from the next start).", Msg::LostPictures);
 	}
 
@@ -1442,16 +1521,16 @@ public:
 			for (auto &it : items)
 				if (it->tap)
 					it->tap->set_half_rate(true);
-				else if (it->multiview && it->src) // here it saves the drawing, which is what holds OBS up
-					multiview::draw_every(it->src, 2 * rate.divisor);
+				else // here it saves the drawing, which is what holds OBS up
+					redraw_multiview(*it);
 			break;
 		case Guard::Action::Full:
 			LOG(LOG_INFO, "the stream is fine again: full rate");
 			for (auto &it : items)
 				if (it->tap)
 					it->tap->set_half_rate(false);
-				else if (it->multiview && it->src)
-					multiview::draw_every(it->src, rate.divisor);
+				else
+					redraw_multiview(*it);
 			break;
 		case Guard::Action::End:
 			for (size_t i = items.size(); i > 0; i--) {
@@ -1563,9 +1642,12 @@ public:
 				next_second = now + std::chrono::seconds(1);
 				if (slog)
 					slog->tick();
-				if (batch_done)
+				if (batch_done) {
 					for (auto &it : items)
 						check_loss(*it);
+					give_way_step();
+					report_loss();
+				}
 				if (cfg.guard && batch_done)
 					guard_step();
 			}
