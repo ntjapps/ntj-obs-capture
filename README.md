@@ -1016,6 +1016,15 @@ Actions, "release", "Run workflow" (command line: `gh workflow run release.yml -
 
 Started on a tag `vX.Y.Z` that equals the version in `CMakeLists.txt`, it also makes a draft release. Only maintainers see a draft, until one of them publishes it.
 
+### Build on CircleCI (Windows and macOS)
+
+`.circleci/config.yml` builds only what needs Windows or a Mac. It is manual only, because CircleCI minutes cost money: a push runs no job. To start it, open the project in the CircleCI web app, choose "Trigger Pipeline", pick the branch or tag and set the parameter `target` to `windows`, `macos` or `all`.
+
+- `windows`: the side panel on Windows, then the installer and zip on Linux (`./build.sh windows`, tried in Wine), then the zip in the real OBS on Windows (`src/dock/try/try-in-obs.ps1`).
+- `macos`: the `.pkg` (`packaging/macos/build.sh`), then the package in the real OBS, on the same machine. Apple Silicon only: CircleCI has no Intel Mac, so there is no trial on one.
+
+The files, with one SHA-256 file for each system, and OBS's logs and the pictures of the panel are artifacts of the jobs; treat them and the job logs as public. No release is made and the Linux packages are not built there. Cost in credits, estimated and not measured: `windows` about 700, `macos` about 2,500, `all` both together. The Free plan has 30,000 credits a month.
+
 ## What was tested
 
 The machines of GitHub have no graphics card and no camera. "OBS starts" means: the package is installed, the real OBS runs, its log says that the plugin and the side panel are loaded, and a test module clicks through the panel.

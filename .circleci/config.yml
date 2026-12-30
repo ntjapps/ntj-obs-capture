@@ -1,0 +1,263 @@
+# Manual only, because CircleCI minutes cost money: a push, or a pipeline without the parameter, runs no job.
+# Start it in the CircleCI web app: the project, "Trigger Pipeline", choose the branch or tag, set the parameter "target" to
+# "windows", "macos" or "all".
+#
+# Approximate credits (estimates, not measured; windows.medium is 40 a minute, m4pro.medium 200, Linux medium 10):
+#   windows   about 700, about 300 for a plugin without a side panel
+#   macos     about 2500
+#   all       both together
+# The Free plan has 30,000 credits a month and ends a job after 1 hour.
+#
+# Only what needs Windows or a Mac, the counterpart of .github/workflows/release.yml. The Linux packages, the draft release and the
+# trial on an Intel Mac (CircleCI has none) are not here. Logs and artifacts must be assumed public; no secrets are used.
+#
+#   panel               a plugin with a side panel (src/dock/panel/build-panel.ps1): built with Microsoft's compiler
+#   windows-installer   on Linux: ./build.sh windows, the Windows installer and zip, tried in Wine
+#   try-windows         the built zip in the real OBS
+#   macos               packaging/macos/build.sh, then the .pkg in the real OBS on Apple Silicon
+#
+# The files are named <plugin>-<version>-<platform>.<ext> in a folder <plugin>-<version>-<short commit>, with one SHA-256 file for
+# each system. CircleCI cannot skip a job by what another job found, so a job looks itself whether the plugin has its part.
+# The same file is in ntj-obs-mcam, ntj-obs-vertical and ntj-obs-capture: change all together.
+version: 2.1
+
+parameters:
+  target:
+    type: enum
+    enum: [none, windows, macos, all]
+    default: none
+
+executors:
+  windows:
+    machine:
+      image: windows-server-2022-gui:current
+      shell: powershell.exe -ExecutionPolicy Bypass
+    resource_class: windows.medium
+  linux:
+    machine:
+      image: ubuntu-2404:current
+    resource_class: medium
+  mac:
+    macos:
+      xcode: 27.2.0
+    resource_class: m4pro.medium
+
+commands:
+  project-meta:
+    description: Name and version from CMakeLists.txt; a tag has to equal the version
+    parameters:
+      shell:
+        type: string
+        default: /bin/bash -eo pipefail
+    steps:
+      - run:
+          name: Read name and version from CMakeLists.txt
+          shell: << parameters.shell >>
+          command: |
+            set -euo pipefail
+            name=$(sed -n 's/^project(\([A-Za-z0-9_-]*\) VERSION .*/\1/p' CMakeLists.txt)
+            version=$(sed -n 's/^project([A-Za-z0-9_-]* VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+            [ -n "$name" ] || { echo "no project name found in CMakeLists.txt"; exit 1; }
+            if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "version '$version' in CMakeLists.txt is not X.Y.Z"
+              exit 1
+            fi
+            if [ -n "${CIRCLE_TAG:-}" ] && [ "$CIRCLE_TAG" != "v$version" ]; then
+              echo "tag $CIRCLE_TAG does not equal v$version from CMakeLists.txt"
+              exit 1
+            fi
+            {
+              echo "export NAME=$name"
+              echo "export VERSION=$version"
+              echo "export ARTIFACT=$name-$version-${CIRCLE_SHA1:0:7}"
+            } >> "${BASH_ENV:-/dev/null}"
+            echo "$name $version"
+  powershell-7:
+    description: PowerShell 7, which the Windows scripts are written for
+    steps:
+      - run:
+          name: PowerShell 7, when the image has none
+          command: |
+            $ErrorActionPreference = 'Stop'
+            if (Get-Command pwsh.exe -ErrorAction SilentlyContinue) { exit 0 }
+            $zip = Join-Path $env:TEMP 'pwsh.zip'
+            curl.exe --fail --location --silent --show-error --retry 3 --retry-all-errors --max-time 600 -o $zip https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.zip
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $sha256 = '6be9b24d7675e053209e4c7a388f01524d95c8eb083523b45ee40523d91a463a'
+            if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne $sha256) { throw 'the PowerShell zip does not have the pinned SHA-256' }
+            $to = Join-Path $env:USERPROFILE 'pwsh'
+            New-Item -ItemType Directory -Force -Path $to | Out-Null
+            tar.exe -xf $zip -C $to
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+jobs:
+  panel:
+    executor: windows
+    steps:
+      - checkout
+      - project-meta:
+          shell: bash.exe -eo pipefail
+      - powershell-7
+      # Not "circleci-agent step halt" for a plugin without a panel: the job still has to leave something in the workspace for the
+      # next job, and persist_to_workspace fails when there is nothing.
+      - run:
+          name: Build and test the side panel
+          no_output_timeout: 20m
+          command: |
+            $ErrorActionPreference = 'Stop'
+            New-Item -ItemType Directory -Force -Path dist/panel, dist/panel-pictures | Out-Null
+            $script = './src/dock/panel/build-panel.ps1'
+            if (-not (Test-Path $script)) {
+              Set-Content -Path dist/panel/panel.txt -Value 'this plugin has no side panel'
+              Write-Host 'this plugin has no side panel: nothing to build'
+              exit 0
+            }
+            $found = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+            $pwsh = if ($found) { $found.Source } else { Join-Path $env:USERPROFILE 'pwsh\pwsh.exe' }
+            & $pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - persist_to_workspace:
+          root: dist
+          paths:
+            - panel
+      - store_artifacts:
+          path: dist/panel-pictures
+          destination: panel-pictures
+
+  windows-installer:
+    executor: linux
+    steps:
+      - checkout
+      - project-meta
+      - attach_workspace:
+          at: dist
+      - run:
+          name: Build the Windows installer and try it in Wine
+          no_output_timeout: 20m
+          command: ./build.sh windows
+      - run:
+          name: Name the files and write the SHA-256 file
+          command: |
+            set -euo pipefail
+            cd dist
+            test -f "$NAME-$VERSION-windows-x64-installer.exe"
+            mkdir -p "files/$ARTIFACT"
+            cp "$NAME-$VERSION-windows-x64-installer.exe" "files/$ARTIFACT/"
+            cp "$NAME-windows-x64.zip" "files/$ARTIFACT/$NAME-$VERSION-windows-x64.zip"
+            cd "files/$ARTIFACT"
+            sums="$NAME-$VERSION-windows-SHA256SUMS.txt"
+            sha256sum "$NAME-$VERSION-windows-x64-installer.exe" "$NAME-$VERSION-windows-x64.zip" > "$sums"
+            cat "$sums"
+            sha256sum --check "$sums"
+      - persist_to_workspace:
+          root: dist
+          paths:
+            - files
+      - store_artifacts:
+          path: dist/files
+          destination: windows
+
+  try-windows:
+    executor: windows
+    steps:
+      - checkout
+      - run:
+          name: Stop here when the plugin has no script to try it
+          command: |
+            if (-not ((Test-Path src/dock/try/try-in-obs.ps1) -or (Test-Path packaging/windows/try-in-obs.ps1))) {
+              circleci-agent step halt
+            }
+      - powershell-7
+      - attach_workspace:
+          at: dist
+      - run:
+          name: Try the zip in the real OBS
+          no_output_timeout: 20m
+          command: |
+            $ErrorActionPreference = 'Stop'
+            Copy-Item dist/files/*/* dist
+            # the one of the panel wins
+            $script = './src/dock/try/try-in-obs.ps1'
+            if (-not (Test-Path $script)) { $script = './packaging/windows/try-in-obs.ps1' }
+            $found = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+            $pwsh = if ($found) { $found.Source } else { Join-Path $env:USERPROFILE 'pwsh\pwsh.exe' }
+            & $pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - store_artifacts:
+          path: dist/obs-proof
+          destination: obs-proof-windows
+
+  macos:
+    executor: mac
+    environment:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - checkout
+      - run:
+          name: Stop here when the plugin has no macOS package
+          command: '[ -f packaging/macos/build.sh ] || circleci-agent step halt'
+      - project-meta
+      - run:
+          name: Rosetta, CMake, Ninja and a folder for temporary files
+          command: |
+            set -euo pipefail
+            # The scripts use RUNNER_TEMP. Not /tmp: it is a link, and try_in_obs.py finds OBS again by the path of its program.
+            tmp="$(cd "$HOME" && pwd -P)/ntj-tmp"
+            mkdir -p "$tmp" dist/panel-pictures-macos
+            echo "export RUNNER_TEMP=\"$tmp\"" >> "$BASH_ENV"
+            # without Rosetta, build.sh does not run the unit tests of the Intel half
+            arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+            arch -x86_64 /usr/bin/true
+            for tool in cmake ninja; do
+              command -v "$tool" >/dev/null || brew install "$tool"
+              "$tool" --version
+            done
+      - run:
+          name: Build and test on macOS
+          no_output_timeout: 20m
+          command: ./packaging/macos/build.sh
+      - run:
+          name: Name the files and write the SHA-256 file
+          command: |
+            set -euo pipefail
+            pkg="$NAME-$VERSION-macos-universal.pkg"
+            mkdir -p "dist/files/$ARTIFACT"
+            cp "dist/$pkg" "dist/files/$ARTIFACT/"
+            cd "dist/files/$ARTIFACT"
+            sums="$NAME-$VERSION-macos-SHA256SUMS.txt"
+            shasum -a 256 "$pkg" > "$sums"
+            cat "$sums"
+            shasum -a 256 -c "$sums"
+      - run:
+          name: Try the package in the real OBS
+          no_output_timeout: 15m
+          command: ./packaging/macos/try-in-obs.sh
+      - store_artifacts:
+          path: dist/files
+          destination: macos
+      - store_artifacts:
+          path: dist/panel-pictures-macos
+          destination: panel-pictures-macos
+      - store_artifacts:
+          path: dist/macos-proof
+          destination: obs-proof-macos
+
+workflows:
+  windows:
+    when:
+      or:
+        - equal: [windows, << pipeline.parameters.target >>]
+        - equal: [all, << pipeline.parameters.target >>]
+    jobs:
+      - panel
+      - windows-installer:
+          requires: [panel]
+      - try-windows:
+          requires: [windows-installer]
+  macos:
+    when:
+      or:
+        - equal: [macos, << pipeline.parameters.target >>]
+        - equal: [all, << pipeline.parameters.target >>]
+    jobs:
+      - macos

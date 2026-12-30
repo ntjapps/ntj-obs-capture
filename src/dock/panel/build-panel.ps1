@@ -51,7 +51,9 @@ try {
 
 Write-Host "== Microsoft's compiler, toolset $Toolset"
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-$vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+# Visual Studio 2022 first: toolset 14.44 is its own, and a newer Visual Studio beside it may not have it
+$vs = & $vswhere -latest -products * -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (-not $vs) { $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath }
 if (-not $vs) { throw 'no Visual Studio with the C++ tools on this machine' }
 $bat = Join-Path $work 'vcvars.cmd'
 Set-Content -Path $bat -Encoding ascii -Value @(
