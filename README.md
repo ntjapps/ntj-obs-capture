@@ -1018,7 +1018,7 @@ Started on a tag `vX.Y.Z` that equals the version in `CMakeLists.txt`, it also m
 
 ### CircleCI: Windows, and the test on macOS
 
-`.circleci/config.yml` tests and builds for Windows and tests on macOS. It is manual only, because CircleCI minutes cost money: a push runs no job. To start it, open the project in the CircleCI web app, choose "Trigger Pipeline", pick the branch or tag and set the parameter `target` to `windows`, `macos` or `all`.
+`.circleci/config.yml` tests and builds for Windows and tests on macOS. It is manual only, because CircleCI minutes cost money: a push runs no job. To start it, open the project in the CircleCI web app, choose "Trigger Pipeline", pick the branch and set the parameter `target` to `windows`, `macos` or `all`. A tag `vX.Y.Z` that equals the version in `CMakeLists.txt` is started through the CircleCI API only.
 
 - `windows`: the side panel on Windows, then the installer and zip on Linux (`./build.sh windows`, tried in Wine), then the zip in the real OBS on Windows (`src/dock/try/try-in-obs.ps1`).
 - `macos`: a test only: `packaging/macos/build.sh` (build, unit tests, checks of the files), then the plugin in the real OBS on the same machine. The `.pkg` that this trial installs is not kept. Apple Silicon only: CircleCI has no Intel Mac, so there is no trial on one.
@@ -1027,7 +1027,7 @@ The Windows files with their SHA-256 file, and OBS's logs and the pictures of th
 
 ### Codemagic: the macOS package
 
-`codemagic.yaml` builds the macOS package: `packaging/macos/build.sh` (build, unit tests, checks of the files) on an Apple Silicon Mac with Xcode 27.2. It keeps the unsigned `.pkg` and its SHA-256 file as artifacts, and for this plugin the pictures of the panel's tests. To start it, open the project in the Codemagic web app, choose "Start new build", pick the branch or tag and the workflow "macOS package". It is manual only, because build minutes cost money. It publishes nothing and uses no secrets. It has not been run yet.
+`codemagic.yaml` builds the macOS package: `packaging/macos/build.sh` (build, unit tests, checks of the files) on an Apple Silicon Mac with Xcode 27.2. It keeps the unsigned `.pkg` and its SHA-256 file as artifacts, and for this plugin the pictures of the panel's tests. To start it, open the project in the Codemagic web app, choose "Start new build", pick the branch or tag and the workflow "macOS package". It is manual only, because build minutes cost money. It publishes nothing and uses no secrets. This `.pkg` is not tried in the real OBS: the CircleCI `macos` target tries a separate build of the same commit. It has not been run yet.
 
 ## What was tested
 

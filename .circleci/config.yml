@@ -1,6 +1,6 @@
 # Manual only, because CircleCI minutes cost money: a push, or a pipeline without the parameter, runs no job.
-# Start it in the CircleCI web app: the project, "Trigger Pipeline", choose the branch or tag, set the parameter "target" to
-# "windows", "macos" or "all".
+# Start it in the CircleCI web app: the project, "Trigger Pipeline", choose the branch, set the parameter "target" to
+# "windows", "macos" or "all". A tag vX.Y.Z (equal to the version in CMakeLists.txt) is started through the CircleCI API only.
 #
 # Approximate credits (estimates, not measured; windows.medium is 40 a minute, m4pro.medium 200, Linux medium 10):
 #   windows   about 700, about 300 for a plugin without a side panel
@@ -90,7 +90,8 @@ commands:
             if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne $sha256) { throw 'the PowerShell zip does not have the pinned SHA-256' }
             $to = Join-Path $env:USERPROFILE 'pwsh'
             New-Item -ItemType Directory -Force -Path $to | Out-Null
-            tar.exe -xf $zip -C $to
+            # Windows' own tar by its full path: it reads a zip, a GNU tar that comes first on PATH does not.
+            & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $to
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 jobs:
@@ -230,6 +231,8 @@ jobs:
           path: dist/macos-proof
           destination: obs-proof-macos
 
+# Every job entry has a tag filter, those behind "requires" too: without it CircleCI makes no job for a run on a tag. A pushed
+# tag still runs nothing: target is "none" then, and no workflow matches.
 workflows:
   windows:
     when:
@@ -237,15 +240,19 @@ workflows:
         - equal: [windows, << pipeline.parameters.target >>]
         - equal: [all, << pipeline.parameters.target >>]
     jobs:
-      - panel
+      - panel:
+          filters: {tags: {only: /.*/}}
       - windows-installer:
           requires: [panel]
+          filters: {tags: {only: /.*/}}
       - try-windows:
           requires: [windows-installer]
+          filters: {tags: {only: /.*/}}
   macos:
     when:
       or:
         - equal: [macos, << pipeline.parameters.target >>]
         - equal: [all, << pipeline.parameters.target >>]
     jobs:
-      - macos
+      - macos:
+          filters: {tags: {only: /.*/}}
