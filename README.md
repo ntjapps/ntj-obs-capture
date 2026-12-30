@@ -1012,18 +1012,22 @@ The side panel needs Microsoft's compiler, so it is built on Windows: `pwsh src/
 
 ### Build on GitHub
 
-Actions, "release", "Run workflow" (command line: `gh workflow run release.yml --ref <branch or tag>`). The workflow is manual only and has no automatic trigger. It runs the tests and builds the files for Windows, Linux and macOS. When all of them are built, it keeps them with the SHA-256 file as an artifact named `ntj-obs-capture-<version>-<commit>`. Then it starts the real OBS 33.0.3 with these files on Windows and on macOS (Apple Silicon and Intel); on Linux that is part of the build job. Pictures of the panel and OBS's logs are in the artifacts `obs-proof-*`. GitHub deletes the artifacts after 1 day.
+Actions, "release", "Run workflow" (command line: `gh workflow run release.yml --ref <branch or tag>`). The workflow is manual only and has no automatic trigger. It runs the tests and builds the files for Windows, Linux and macOS. When all of them are built, it keeps them with the SHA-256 file as an artifact named `ntj-obs-capture-<version>-<commit>`. Then it starts the real OBS 33.0.3 with these files on Windows and on macOS (Apple Silicon and Intel); on Linux that is part of the build job. Pictures of the panel and OBS's logs are in the artifacts `obs-proof-*`. GitHub deletes the artifacts after 1 day. This is the main run: the repository is public, and GitHub's own runners are free for it. CircleCI and Codemagic (below) are the second option.
 
 Started on a tag `vX.Y.Z` that equals the version in `CMakeLists.txt`, it also makes a draft release. Only maintainers see a draft, until one of them publishes it.
 
-### Build on CircleCI (Windows and macOS)
+### CircleCI: Windows, and the test on macOS
 
-`.circleci/config.yml` builds only what needs Windows or a Mac. It is manual only, because CircleCI minutes cost money: a push runs no job. To start it, open the project in the CircleCI web app, choose "Trigger Pipeline", pick the branch or tag and set the parameter `target` to `windows`, `macos` or `all`.
+`.circleci/config.yml` tests and builds for Windows and tests on macOS. It is manual only, because CircleCI minutes cost money: a push runs no job. To start it, open the project in the CircleCI web app, choose "Trigger Pipeline", pick the branch or tag and set the parameter `target` to `windows`, `macos` or `all`.
 
 - `windows`: the side panel on Windows, then the installer and zip on Linux (`./build.sh windows`, tried in Wine), then the zip in the real OBS on Windows (`src/dock/try/try-in-obs.ps1`).
-- `macos`: the `.pkg` (`packaging/macos/build.sh`), then the package in the real OBS, on the same machine. Apple Silicon only: CircleCI has no Intel Mac, so there is no trial on one.
+- `macos`: a test only: `packaging/macos/build.sh` (build, unit tests, checks of the files), then the plugin in the real OBS on the same machine. The `.pkg` that this trial installs is not kept. Apple Silicon only: CircleCI has no Intel Mac, so there is no trial on one.
 
-The files, with one SHA-256 file for each system, and OBS's logs and the pictures of the panel are artifacts of the jobs; treat them and the job logs as public. No release is made and the Linux packages are not built there. Cost in credits, estimated and not measured: `windows` about 700, `macos` about 2,500, `all` both together. The Free plan has 30,000 credits a month.
+The Windows files with their SHA-256 file, and OBS's logs and the pictures of the panel of both systems, are artifacts of the jobs; treat them and the job logs as public. No release is made and the Linux packages are not built there. Cost in credits, estimated and not measured: `windows` about 700, `macos` about 2,500, `all` both together. The Free plan has 30,000 credits a month.
+
+### Codemagic: the macOS package
+
+`codemagic.yaml` builds the macOS package: `packaging/macos/build.sh` (build, unit tests, checks of the files) on an Apple Silicon Mac with Xcode 27.2. It keeps the unsigned `.pkg` and its SHA-256 file as artifacts, and for this plugin the pictures of the panel's tests. To start it, open the project in the Codemagic web app, choose "Start new build", pick the branch or tag and the workflow "macOS package". It is manual only, because build minutes cost money. It publishes nothing and uses no secrets. It has not been run yet.
 
 ## What was tested
 
