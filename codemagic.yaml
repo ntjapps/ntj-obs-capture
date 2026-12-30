@@ -1,0 +1,67 @@
+# Builds the macOS package: the macOS packaging of .github/workflows/release.yml on a Mac of Codemagic.
+#
+# Manual only, because Codemagic build minutes cost money: there is no "triggering" section, so no push, pull request or tag starts
+# a build. Start it in the Codemagic web app: the project, "Start new build", choose the branch or tag and the workflow.
+#
+# GitHub Actions (release.yml) is the main run of this public repository; this is the second option. packaging/macos/build.sh
+# builds the plugin for Apple Silicon and Intel, runs the unit tests, checks the files and makes the unsigned .pkg (ad hoc
+# signature, no Apple developer certificate). No secrets are used and nothing is published. The trial in the real OBS is not here:
+# on CircleCI it is the "macos" target of .circleci/config.yml.
+# The same file is in ntj-obs-mcam, ntj-obs-vertical and ntj-obs-capture: change all together.
+workflows:
+  macos-package:
+    name: macOS package
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: "27.2"
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+    scripts:
+      - name: Read name and version from CMakeLists.txt
+        script: |
+          set -euo pipefail
+          name=$(sed -n 's/^project(\([A-Za-z0-9_-]*\) VERSION .*/\1/p' CMakeLists.txt)
+          version=$(sed -n 's/^project([A-Za-z0-9_-]* VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          [ -n "$name" ] || { echo "no project name found in CMakeLists.txt"; exit 1; }
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "version '$version' in CMakeLists.txt is not X.Y.Z"
+            exit 1
+          fi
+          if [ -n "${CM_TAG:-}" ] && [ "$CM_TAG" != "v$version" ]; then
+            echo "tag $CM_TAG does not equal v$version from CMakeLists.txt"
+            exit 1
+          fi
+          {
+            echo "NAME=$name"
+            echo "VERSION=$version"
+          } >> "$CM_ENV"
+          echo "$name $version"
+      - name: Rosetta, CMake and Ninja
+        script: |
+          set -euo pipefail
+          # without Rosetta, build.sh does not run the unit tests of the Intel half
+          arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+          arch -x86_64 /usr/bin/true
+          for tool in cmake ninja; do
+            command -v "$tool" >/dev/null || brew install "$tool"
+            "$tool" --version
+          done
+      - name: Build, test and package
+        script: ./packaging/macos/build.sh
+      - name: Name the files and write the SHA-256 file
+        script: |
+          set -euo pipefail
+          pkg="$NAME-$VERSION-macos-universal.pkg"
+          mkdir -p dist/files
+          cp "dist/$pkg" dist/files/
+          cd dist/files
+          sums="$NAME-$VERSION-macos-SHA256SUMS.txt"
+          shasum -a 256 "$pkg" > "$sums"
+          cat "$sums"
+          shasum -a 256 -c "$sums"
+    artifacts:
+      - dist/files/*.pkg
+      - dist/files/*-SHA256SUMS.txt
+      # the pictures of the panel's tests, for a plugin with a side panel
+      - dist/panel-pictures-macos/**
