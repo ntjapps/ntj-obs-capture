@@ -17,6 +17,7 @@ This applies to every account, session, model and subagent, and it overrides any
 - Never overwrite an existing file. Names of sources are untrusted when they become file names.
 - Do not copy code from other plugins (Source Record and others), also not when their licence would allow it: write it from the OBS API.
 - Logic that needs no libobs stays free of it, so that the unit tests run without OBS.
+- `tools/ntj_debug_mcp.py` and `tests/test_debug_mcp.py` (read-only MCP server for debugging, README "Debugging with an MCP client") are copied unchanged from ntj-obs-mcam; never edit them here. Every result goes through `scrub()`; no tool returns a value from a settings file, writes a file, starts a program or uses the network. `redact()` in it is a port of `src/doctor/text.cpp`: change both together.
 - `src/doctor/` and `docs/doctor.md` are the NTJ Doctor, copied unchanged from ntj-obs-mcam; never edit them here (change them in one repository, raise `kVersion`, copy to the others). This plugin's own section is `src/doctor_section.*` (pure) and `src/doctor_provider.cpp` (libobs). The doctor must cost nothing while its window is closed.
 - The side panel (`src/dock/panel/`) is the only Qt part: a DLL of its own, built with MSVC on Windows, behind the C interface `src/dock/ntj_panel_api.h`. `src/dock/` is identical in ntj-obs-vertical and ntj-obs-capture; change both together. The panel shows no address or path.
 - Never commit OBS or Qt binaries, or OBS source files. Downloads go to `.cache/`, results to `dist/`; both are git-ignored.
