@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "ntj-obs-debug": {
+      "type": "stdio",
+      "command": "python3",
+      "args": [
+        "-I",
+        "-B",
+        "tools/ntj_debug_mcp.py"
+      ]
+    }
+  }
+}

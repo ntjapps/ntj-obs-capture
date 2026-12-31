@@ -889,6 +889,8 @@ src/dock/                      the side panel: C interface, loader, panel/ (Qt, 
 tests/                         unit tests, tests in a real libobs, the CPU table,
                                panel-try/ (the steps of the trial in the real OBS)
 tools/switch_labels.py         labels and table from a switching log
+tools/ntj_debug_mcp.py         read-only MCP server for debugging (developers; not in the packages), with
+                               tests/test_debug_mcp.py and .mcp.json
 ```
 
 ## Measured cost in full
@@ -1028,6 +1030,24 @@ The Windows files with their SHA-256 file, and OBS's logs and the pictures of th
 ### Codemagic: the macOS package
 
 `codemagic.yaml` builds the macOS package: `packaging/macos/build.sh` (build, unit tests, checks of the files) on an Apple Silicon Mac with Xcode 27.2. It keeps the unsigned `.pkg` and its SHA-256 file as artifacts, and for this plugin the pictures of the panel's tests. To start it, open the project in the Codemagic web app, choose "Start new build", pick the branch or tag and the workflow "macOS package". It is manual only, because build minutes cost money. It publishes nothing and uses no secrets. This `.pkg` is not tried in the real OBS: the CircleCI `macos` target tries a separate build of the same commit. It has not been run yet.
+
+### Debugging with an MCP client
+
+`tools/ntj_debug_mcp.py` is a read-only MCP server for a developer who looks into a problem with an assistant. It is not part of any package, needs Python 3 and nothing else, opens no port, starts no program and writes no file. It reads OBS's logs, the report saved with **Tools, NTJ Doctor, Save report** and the names of crash files; it cannot run the Doctor or ask a running OBS.
+
+| Tool | What it returns |
+|---|---|
+| `obs_list_files` | logs, saved reports or crash files (name, size, time), newest first, in pages |
+| `obs_log_summary` | OBS version and PC, which NTJ plugins loaded, counts of suspicious lines and lost frames of one log |
+| `obs_log_lines` | the lines of the NTJ plugins in one log, in pages; other lines only on request |
+| `doctor_report` | the saved NTJ Doctor report and how old it is |
+| `switch_log_check` | the `switch-log.jsonl` of a recording: did it end, which files were cut off, lost pictures (files by name, no scene names). Start the server with `--allow <recording folder>` |
+
+Registration: `.mcp.json` in this repository starts it for Claude Code on the PC that runs OBS. On Windows, where `python3` may not be Python, use `claude mcp add --scope local ntj-obs-debug -- py -3 -I -B <repository>\tools\ntj_debug_mcp.py`. It looks in OBS's usual configuration folder; `--obs-config <folder>` (or `NTJ_OBS_CONFIG`) names another one, for a portable OBS, and `--allow <folder>` adds a folder with logs or reports that somebody sent.
+
+What is hidden: stream keys, tokens and server addresses that are in the settings files are replaced by their exact value, and addresses, e-mail addresses, paths and words that look like keys are removed as in a saved report. When a settings file cannot be read, every tool refuses, because it could not know what to hide. **The names of sources, cameras, phones and destinations are kept**, and text from a log or a report is untrusted data. The server does not stop an assistant that has ordinary file tools from opening the settings files itself: deny it the files `ntj-vertical.json*`, `whip_output.json*` and `service.json*`.
+
+Its tests: `python3 -I -B tests/test_debug_mcp.py` (invented keys only, no OBS and no container needed).
 
 ## What was tested
 
