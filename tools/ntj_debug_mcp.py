@@ -11,7 +11,8 @@ The same file is in all NTJ plugins: change it in ntj-obs-mcam and copy it, toge
 
 Privacy: everything that a tool returns goes through scrub(). It first replaces the exact values of the secrets found in
 the settings files (stream keys, tokens, servers) and then does what redact() of src/doctor/text.cpp does. When a file
-with secrets exists but cannot be read, every tool refuses. Text from logs and reports is untrusted data.
+with secrets exists but cannot be read, every tool refuses. For a file under --allow the settings files are also looked
+for in the folders above it; without any, its keys are not known. Text from logs and reports is untrusted data.
 """
 import sys
 
@@ -314,6 +315,7 @@ class Secrets:
         self.values = set()
         self.short = False  # a key too short to be replaced: untagged lines are refused
         self.unreadable = []  # (root number, file name)
+        self.found = 0  # files that were there and can hold stream keys
         self._pattern = None
 
     def add(self, field, value):
@@ -324,6 +326,7 @@ class Secrets:
             self.short = self.short or bool(_SHORT_FIELD.search(field))
             return
         self.values.add(value)
+        self._pattern = None
         if "://" in value:
             try:
                 host = urlsplit(value).hostname or ""
@@ -345,10 +348,13 @@ class Secrets:
             elif isinstance(o, list):
                 stack.extend(o)
 
-    def read(self, root_no, path):
+    def read(self, root_no, path, holds_keys=True):
         try:
-            if not os.path.lexists(path):
-                return
+            try:
+                os.lstat(path)
+            except (FileNotFoundError, NotADirectoryError):
+                return  # any other error: it may be there
+            self.found += holds_keys
             if not stat.S_ISREG(os.stat(path).st_mode):
                 raise OSError("not a file")
             with open(path, "rb") as f:
@@ -384,6 +390,11 @@ class Secrets:
 
 def clean(text, secrets):
     return redact(secrets.hide(text))
+
+
+def cannot_read(secrets):
+    return ("a file that can hold stream keys cannot be read (root %d: %s). Nothing is returned until it can be read "
+            "or is removed." % secrets.unreadable[0])
 
 
 def scrub(value, secrets):
@@ -443,40 +454,82 @@ def first_line(path):
         return ""
 
 
+def parents(folder):
+    """The folder and every folder above it."""
+    while True:
+        yield folder
+        up = os.path.dirname(folder)
+        if up == folder:
+            return
+        folder = up
+
+
 class Files:
     def __init__(self, config_dirs, allow_dirs):
         self.roots = [(os.path.realpath(d), True) for d in config_dirs] + [(os.path.realpath(d), False) for d in allow_dirs]
 
-    def inside(self, real):
-        for root, _ in self.roots:
+    def roots_of(self, real):
+        """The numbers of the roots that hold this path."""
+        found = []
+        for no, (root, _) in enumerate(self.roots):
             try:
                 if os.path.commonpath([os.path.normcase(root), os.path.normcase(real)]) == os.path.normcase(root):
-                    return True
+                    found.append(no)
             except ValueError:  # another drive
                 pass
-        return False
+        return found
+
+    def read_copies(self, s, no, folder):
+        for name in _PROFILE_FILES + ("whip_output.json",):
+            for end in _VARIANTS:
+                s.read(no, os.path.join(folder, name + end))
+
+    def read_settings(self, s, no, folder):
+        """The settings files that are here if this is OBS's configuration folder."""
+        for plugin, name in _MODULE_FILES:
+            for end in _VARIANTS:
+                s.read(no, os.path.join(folder, "plugin_config", plugin, name + end), plugin != "obs-websocket")
+        profiles = os.path.join(folder, "basic", "profiles")
+        try:
+            names = os.listdir(profiles)
+        except (FileNotFoundError, NotADirectoryError):
+            names = []
+        except OSError:
+            names = []
+            s.unreadable.append((no, "profiles"))
+        for name in names:
+            profile = os.path.join(profiles, name)
+            try:
+                is_folder = stat.S_ISDIR(os.stat(profile).st_mode)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                s.unreadable.append((no, "profiles"))
+                continue
+            if is_folder:
+                self.read_copies(s, no, profile)
 
     def secrets(self):
         s = Secrets()
-        for no, (root, _) in enumerate(self.roots):
-            for plugin, name in _MODULE_FILES:
-                for end in _VARIANTS:
-                    s.read(no, os.path.join(root, "plugin_config", plugin, name + end))
-            profiles = os.path.join(root, "basic", "profiles")
-            try:
-                names = os.listdir(profiles)
-            except (FileNotFoundError, NotADirectoryError):
-                names = []
-            except OSError:
-                names = []
-                s.unreadable.append((no, "profiles"))
-            folders = [os.path.join(profiles, n) for n in names if os.path.isdir(os.path.join(profiles, n))]
+        for no, (root, is_config) in enumerate(self.roots):
+            # an allowed folder can lie inside a configuration folder, as the logs of a portable OBS
+            for folder in [root] if is_config else parents(root):
+                self.read_settings(s, no, folder)
             # an allowed folder can also hold copies of the settings files
-            for folder in folders + [root]:
-                for name in _PROFILE_FILES + ("whip_output.json",):
-                    for end in _VARIANTS:
-                        s.read(no, os.path.join(folder, name + end))
+            self.read_copies(s, no, root)
         return s
+
+    def add_secrets_for(self, s, real):
+        """For a file under --allow, adds the secrets of the settings files above it. False: there are none."""
+        roots = self.roots_of(real)
+        if any(self.roots[no][1] for no in roots):
+            return True
+        before = s.found
+        for folder in parents(os.path.dirname(real)):
+            self.read_settings(s, roots[0], folder)
+            if self.roots_of(folder):  # loose copies only inside the allowed folders
+                self.read_copies(s, roots[0], folder)
+        return s.found > before
 
     def list(self, kind):
         """Newest first; the same time: by root, then by file name."""
@@ -501,7 +554,7 @@ class Files:
                     st = os.stat(path)
                 except OSError:
                     continue
-                if not stat.S_ISREG(st.st_mode) or not self.inside(path) or path in seen:
+                if not stat.S_ISREG(st.st_mode) or not self.roots_of(path) or path in seen:
                     continue
                 if not is_config and (first_line(path) == REPORT_HEAD) != (kind == "report"):
                     continue
@@ -515,7 +568,7 @@ class Files:
         if not isinstance(given, str) or not given or "\0" in given:
             raise ToolError("path must be the path of a file")
         real = os.path.realpath(given)
-        if not self.inside(real):
+        if not self.roots_of(real):
             raise ToolError("the path is not inside OBS's configuration folder or a folder given with --allow")
         if not real.lower().endswith(suffixes):
             raise ToolError("only %s files are read" % " and ".join(suffixes))
@@ -627,6 +680,7 @@ def tool_list_files(ctx, args):
 
 def tool_log_summary(ctx, args):
     path = ctx.files.pick(args, "log", "log_id")
+    known = ctx.secrets_for(path)
     plugin = args.get("plugin", ctx.plugin)
     names = [TAGS[p][0] for p in (TAGS if plugin == "all" else (plugin,))]
     header = {key: None for key, _ in _HEADER}
@@ -670,7 +724,7 @@ def tool_log_summary(ctx, args):
             vertical["half_rate_events"] += "now has half the pictures per second" in text
     out = {"file": os.path.basename(path), "lines": lines, "truncated": log.truncated, "complete": complete,
            "note": None if complete else "the log has no end line: OBS still runs, or it crashed",
-           "plugins": plugins, "tags": tags, "totals": totals}
+           "plugins": plugins, "tags": tags, "totals": totals, "secrets_known": known}
     out.update(header)
     if plugin in ("vertical", "all"):
         out["vertical"] = vertical
@@ -679,8 +733,11 @@ def tool_log_summary(ctx, args):
 
 def tool_log_lines(ctx, args):
     path = ctx.files.pick(args, "log", "log_id")
+    known = ctx.secrets_for(path)
     wanted = tags_of(args.get("plugin", ctx.plugin))
     untagged = args.get("include_untagged", False)
+    if untagged and not known:
+        raise ToolError("no settings file lies with this log, so its keys are not known: untagged lines are refused")
     if untagged and ctx.secrets.short:
         raise ToolError("a stream key is too short to be hidden by its value: untagged lines are refused")
     contains, after, limit = args.get("contains"), args["after_line"], args["limit"]
@@ -698,7 +755,7 @@ def tool_log_lines(ctx, args):
             break
         out.append({"line_no": number, "time": when, "tag": tag, "text": shown})
     return {"file": os.path.basename(path), "lines": out, "truncated": log.truncated,
-            "next_after_line": out[-1]["line_no"] if more else None}
+            "next_after_line": out[-1]["line_no"] if more else None, "secrets_known": known}
 
 
 def parse_report(text):
@@ -728,6 +785,7 @@ def parse_report(text):
 
 def tool_doctor_report(ctx, args):
     path = ctx.files.pick(args, "report", "report_id")
+    known = ctx.secrets_for(path)
     with open(path, "rb") as f:
         data = f.read(MAX_REPORT_BYTES + 1)
     saved = os.stat(path).st_mtime
@@ -740,7 +798,7 @@ def tool_doctor_report(ctx, args):
             b["lines"] = [x for x in b["lines"] if x["level"] != "info"]
         blocks = [b for b in blocks if b["lines"]]
     return {"file": os.path.basename(path), "saved_at": iso_time(saved), "age": age_text(time.time() - saved),
-            "headline": headline, "advice": advice, "blocks": blocks,
+            "headline": headline, "advice": advice, "blocks": blocks, "secrets_known": known,
             "truncated": len(data) > MAX_REPORT_BYTES or len(every) > MAX_REPORT_LINES}
 
 
@@ -761,6 +819,7 @@ def tool_switch_log_check(ctx, args):
     path = ctx.files.checked_path(args.get("path"), (".jsonl",))
     if os.path.basename(path).lower() != "switch-log.jsonl":
         raise ToolError("the file must be named switch-log.jsonl")
+    known = ctx.secrets_for(path)
     if os.path.getsize(path) > MAX_SWITCH_LOG:
         raise ToolError("the file is larger than %d MiB" % (MAX_SWITCH_LOG >> 20))
     after, limit, file_after = args["after"], args["limit"], args["files_after"]
@@ -819,7 +878,7 @@ def tool_switch_log_check(ctx, args):
            "next_after": report.page[-1]["line"] if report.more else None,
            "files": [x[3] for x in shown], "files_total": len(files),
            "next_files_after": file_after + len(shown) if file_after + len(shown) < len(files) else None,
-           "dropped_lines": dropped}
+           "dropped_lines": dropped, "secrets_known": known}
     out.update(versions)
     return out
 
@@ -902,6 +961,13 @@ class Server:
         self.tools = tool_table()
         self.secrets = Secrets()
 
+    def secrets_for(self, path):
+        """Before a file is read: the secrets that lie with it. False: its keys are not known."""
+        known = self.files.add_secrets_for(self.secrets, path)
+        if self.secrets.unreadable:
+            raise ToolError(cannot_read(self.secrets))
+        return known
+
     def call(self, name, args):
         """The only way from a tool to the caller: whatever a tool returns or says is scrubbed here."""
         fn, _, properties, required = self.tools[name]
@@ -909,9 +975,7 @@ class Server:
         try:
             self.secrets = self.files.secrets()
             if self.secrets.unreadable:
-                no, file = self.secrets.unreadable[0]
-                data = {"error": "a file that can hold stream keys cannot be read (root %d: %s). Nothing is returned "
-                                 "until it can be read or is removed." % (no, file)}
+                data = {"error": cannot_read(self.secrets)}
             else:
                 data = fn(self, check_args(args, properties, required))
                 failed = False

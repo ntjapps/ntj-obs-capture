@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from urllib.parse import quote, quote_plus
 
 sys.dont_write_bytecode = True
@@ -200,7 +201,8 @@ class PrivacyTest(Base):
         self.log(lines, name="log %s.txt" % PLAIN)
         self.report(REPORT.format(headline="Key " + PLAIN, name=INSTAGRAM, secret=everything))
         write(os.path.join(self.config, "crashes", "Crash %s.txt" % TOKEN), "")
-        write(os.path.join(self.sent, "%s.log" % OBSKEY), "10:00:00.000: [ntj-obs-mcam] %s\n" % everything)
+        # older than the log of the configuration folder, which stays the default one
+        write(os.path.join(self.sent, "%s.log" % OBSKEY), "10:00:00.000: [ntj-obs-mcam] %s\n" % everything, mtime=1)
         write(os.path.join(self.sent, "switch-log.jsonl"),
               "".join(json.dumps(e) + "\n" for e in (
                   {"t_ms": 0, "event": "start", "plugin_version": PLAIN, "log_version": 1, "utc": "", "items": [],
@@ -266,6 +268,72 @@ class PrivacyTest(Base):
                     self.assert_clean(json.dumps(data))
                 os.remove(path)
         self.call("obs_log_lines")
+
+    def test_a_permission_error_is_not_a_missing_file(self):
+        self.plant_settings()
+        self.log(["[ntj-obs-mcam] failed with " + PLAIN, "untagged " + PLAIN])
+        profile = os.path.join(os.path.realpath(self.config), "basic", "profiles", "Main")
+        # a file that cannot be examined, and a profile folder that cannot be examined
+        for function, denied in (("lstat", os.path.join(profile, "ntj-vertical.json")), ("stat", profile)):
+            with self.subTest(function=function):
+                real = getattr(os, function)
+
+                def refuse(path, *args, **kwargs):
+                    if path == denied:
+                        raise PermissionError(13, "Permission denied")
+                    return real(path, *args, **kwargs)
+
+                with mock.patch.object(mcp.os, function, refuse):
+                    data = self.call("obs_log_lines", {"include_untagged": True}, failed=True)
+                self.assertEqual(list(data), ["error"])
+                self.assert_clean(json.dumps(data))
+        self.call("obs_log_lines")
+
+    def sent_log(self):
+        """A log inside a sent configuration folder whose key is only in that folder's settings."""
+        obs = os.path.join(self.sent, "case", "obs-studio")
+        path = os.path.join(obs, "logs", "sent.txt")
+        write(path, "10:00:00.000: CPU Name: box %s\n10:00:01.000: [ntj-obs-mcam] ok\n" % PLAIN)
+        return obs, path
+
+    def test_settings_above_a_sent_log_are_used(self):
+        obs, path = self.sent_log()
+        write(os.path.join(obs, "basic", "profiles", "Main", "ntj-vertical.json"), json.dumps({"dest1_key": PLAIN}))
+        # the parent of the sent folder, and the logs folder of a portable OBS
+        for allowed in (self.sent, os.path.join(obs, "logs")):
+            with self.subTest(allowed=allowed):
+                server = mcp.Server([self.config], [allowed], "all")
+
+                def ask(name, args):
+                    return json.loads(server.call(name, args)["content"][0]["text"])
+
+                data = ask("obs_log_lines", {"path": path, "include_untagged": True})
+                self.assertEqual([x["text"] for x in data["lines"]], ["CPU Name: box [hidden]", "ok"])
+                self.assertTrue(data["secrets_known"])
+                data = ask("obs_log_summary", {"path": path})
+                self.assertEqual((data["cpu"], data["secrets_known"]), ("box [hidden]", True))
+
+    def test_damaged_settings_above_a_sent_log_stop_the_read(self):
+        obs, path = self.sent_log()
+        write(os.path.join(obs, "basic", "profiles", "Main", "service.json"), '{"key": "%s' % PLAIN)
+        data = self.call("obs_log_lines", {"path": path}, failed=True)
+        self.assertEqual(list(data), ["error"])
+        self.assert_clean(json.dumps(data))
+
+    def test_without_settings_a_sent_file_keeps_its_untagged_lines(self):
+        obs, path = self.sent_log()
+        # holds no stream key, so it says nothing about the sender's keys
+        write(os.path.join(obs, "plugin_config", "obs-websocket", "config.json"), '{"server_password": "invented-ws"}')
+        data = self.call("obs_log_lines", {"path": path, "include_untagged": True}, failed=True)
+        self.assertEqual(list(data), ["error"])
+        data = self.call("obs_log_lines", {"path": path})
+        self.assertEqual(([x["text"] for x in data["lines"]], data["secrets_known"]), (["ok"], False))
+        self.assertFalse(self.call("obs_log_summary", {"path": path})["secrets_known"])
+        report = os.path.join(self.sent, "report.txt")
+        write(report, REPORT.format(headline="h", name="n", secret="s"))
+        self.assertFalse(self.call("doctor_report", {"path": report})["secrets_known"])
+        self.log(["[ntj-obs-mcam] own"])
+        self.assertTrue(self.call("obs_log_lines", {"include_untagged": True})["secrets_known"])
 
     def test_empty_secrets_file_is_no_problem(self):
         write(os.path.join(self.config, "basic", "profiles", "Main", "ntj-vertical.json.tmp"), "")
